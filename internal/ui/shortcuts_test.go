@@ -207,6 +207,12 @@ func TestEscapeClosesDetailsBeforeClearingSelection(t *testing.T) {
 	}); err != nil {
 		t.Fatalf("save config: %v", err)
 	}
+	// Opening details for an unloaded torrent starts a background fetch, and
+	// Fyne's test driver runs its fyne.Do callback on the fetching goroutine,
+	// concurrently with this test. Only Esc handling is under test here, so
+	// start from a loaded dataset.
+	app.detailsState.resetForHash("hash-a")
+	app.detailsState.General.Loaded = true
 	app.applyTorrentSelection("hash-a", 0)
 	app.openTorrentDetails("hash-a")
 	if !app.detailsState.Visible {
