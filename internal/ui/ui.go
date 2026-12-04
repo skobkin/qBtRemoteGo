@@ -1664,28 +1664,9 @@ func (a *application) openSetLocationDialog() {
 	}
 
 	cfg := a.controller.Config()
-	status := widget.NewLabel("")
-	status.Hide()
-	setStatus := func(message string) {
-		status.SetText(message)
-		if strings.TrimSpace(message) == "" {
-			status.Hide()
-			return
-		}
-		status.Show()
-	}
-
-	locationEntry := newPathAutocompleteEntry(
-		cfg.UI.RecentSavePaths,
-		a.controller.SuggestDirectories,
-		setStatus,
-	)
+	content, locationEntry := newSetLocationContent(cfg.UI.RecentSavePaths, a.controller.SuggestDirectories)
 	locationEntry.SetText(a.commonSelectedSavePath(hashes))
 
-	content := container.NewVBox(
-		widget.NewForm(widget.NewFormItem("Save location", locationEntry)),
-		status,
-	)
 	setLocationDialog := dialog.NewCustomConfirm("Set location", "Apply", "Cancel", content, func(ok bool) {
 		if !ok {
 			locationEntry.Close()
@@ -1702,6 +1683,21 @@ func (a *application) openSetLocationDialog() {
 	})
 	setLocationDialog.Resize(relativeDialogSize(a.window.Canvas().Size(), setLocationDialog.MinSize(), 0.85))
 	setLocationDialog.Show()
+}
+
+// newSetLocationContent builds the Set location dialog body: the save location
+// form above a fixed-size status, so a message never resizes the dialog.
+func newSetLocationContent(recentPaths []string, fetcher autocompleteFetcher) (fyne.CanvasObject, *pathAutocompleteEntry) {
+	status, statusScroll := newPinnedStatus()
+	entry := newPathAutocompleteEntry(recentPaths, fetcher, func(message string) {
+		status.SetText(message)
+		statusScroll.ScrollToTop()
+	})
+	content := container.NewVBox(
+		widget.NewForm(widget.NewFormItem("Save location", entry)),
+		statusScroll,
+	)
+	return content, entry
 }
 
 func (a *application) openRenameTorrentDialog() {

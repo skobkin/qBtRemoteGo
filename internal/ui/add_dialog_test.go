@@ -1,8 +1,11 @@
 package ui
 
 import (
+	"context"
+	"errors"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/driver/desktop"
@@ -219,6 +222,56 @@ func TestAddDialogStatusDoesNotMoveButtons(t *testing.T) {
 				t.Errorf("Add button moved to %v from %v", got, pos)
 			}
 		})
+	}
+}
+
+// failPathSuggestions types a directory that does not exist yet and delivers
+// the server's 404 the way the debounced fetch would.
+func failPathSuggestions(t *testing.T, entry *pathAutocompleteEntry) {
+	t.Helper()
+	const path = "/downloads/a-directory-that-does-not-exist-yet/"
+
+	var message string
+	report := entry.status
+	entry.status = func(m string) {
+		message = m
+		report(m)
+	}
+	entry.debounceDelay = time.Hour
+	entry.fetcher = func(context.Context, string) ([]string, error) {
+		return nil, errors.New("/api/v2/app/getDirectoryContent returned 404 Not Found: Directory does not exist")
+	}
+	entry.SetText(path)
+	entry.runRemoteFetch(entry.currentGeneration(), path)
+
+	if !strings.HasPrefix(message, "Path suggestions unavailable") {
+		t.Fatalf("status %q, want the path suggestion failure", message)
+	}
+}
+
+func TestAddDialogNewDirectoryKeepsButtonsInPlace(t *testing.T) {
+	app := newTorrentTableTestApp(t)
+	d := app.openAddWindowWith(nil, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	minSize := d.win.Content().MinSize()
+
+	failPathSuggestions(t, d.savePathEntry)
+
+	if got := d.win.Content().MinSize(); got != minSize {
+		t.Fatalf("content min size %v, want it unchanged at %v", got, minSize)
+	}
+}
+
+func TestSetLocationNewDirectoryKeepsDialogSize(t *testing.T) {
+	test.NewTempApp(t)
+	content, entry := newSetLocationContent(nil, nil)
+	t.Cleanup(entry.Close)
+	minSize := content.MinSize()
+
+	failPathSuggestions(t, entry)
+
+	if got := content.MinSize(); got != minSize {
+		t.Fatalf("content min size %v, want it unchanged at %v", got, minSize)
 	}
 }
 
