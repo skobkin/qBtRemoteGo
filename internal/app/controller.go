@@ -92,11 +92,25 @@ type SaveSettingsResult struct {
 	DecisionRequired bool
 }
 
-func NewController(configPath string, logger *slog.Logger) (*Controller, error) {
-	return newController(configPath, logger, credentials.NewStore())
+// Option adjusts a Controller at construction.
+type Option func(*Controller)
+
+// WithSecrets makes the controller record credentials in a registry that the
+// caller also scrubs with, from before the first credential is loaded.
+func WithSecrets(registry *secretscrub.Registry) Option {
+	return func(c *Controller) { c.secrets = registry }
 }
 
-func newController(configPath string, logger *slog.Logger, store credentials.Store) (*Controller, error) {
+func NewController(configPath string, logger *slog.Logger, opts ...Option) (*Controller, error) {
+	return newController(configPath, logger, credentials.NewStore(), opts...)
+}
+
+func newController(
+	configPath string,
+	logger *slog.Logger,
+	store credentials.Store,
+	opts ...Option,
+) (*Controller, error) {
 	cfg, err := config.Load(configPath)
 	if err != nil {
 		return nil, err
@@ -115,6 +129,9 @@ func newController(configPath string, logger *slog.Logger, store credentials.Sto
 		secrets:             secretscrub.NewRegistry(),
 		credentialRetryStop: make(chan struct{}),
 		credentialRetryDone: make(chan struct{}),
+	}
+	for _, opt := range opts {
+		opt(controller)
 	}
 	// Plaintext secrets are known already, before anything can log them.
 	controller.registerCredentials(credentials.Credentials{Password: cfg.Connection.Password, APIKey: cfg.Connection.APIKey})

@@ -9,8 +9,10 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 
 	"github.com/skobkin/qbtremotego/internal/config"
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 // Manager owns app logger configuration and the optional log file lifecycle.
@@ -18,6 +20,18 @@ type Manager struct {
 	mu     sync.RWMutex
 	logger *slog.Logger
 	file   *os.File
+	// secrets is read by every handler at write time, so it applies to
+	// loggers created before it was set and survives reconfiguration.
+	secrets atomic.Pointer[secretscrub.Registry]
+}
+
+// SetSecrets makes all of the manager's loggers redact the registry's secrets.
+func (m *Manager) SetSecrets(registry *secretscrub.Registry) {
+	m.secrets.Store(registry)
+}
+
+func (m *Manager) scrubber() *secretscrub.Scrubber {
+	return m.secrets.Load().Current()
 }
 
 var supportedLevels = []string{"debug", "info", "warn", "error"}
@@ -65,7 +79,7 @@ func (m *Manager) Configure(cfg config.LoggingConfig, filePath string) error {
 	}
 
 	h := slog.NewTextHandler(writer, &slog.HandlerOptions{Level: level})
-	m.logger = slog.New(h)
+	m.logger = slog.New(newScrubHandler(m.scrubber, h))
 	slog.SetDefault(m.logger)
 
 	return nil

@@ -31,6 +31,7 @@ import (
 	"github.com/skobkin/qbtremotego/internal/platform"
 	"github.com/skobkin/qbtremotego/internal/qbt"
 	"github.com/skobkin/qbtremotego/internal/resources"
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 type application struct {
@@ -151,14 +152,21 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 	if err != nil {
 		return err
 	}
+	// One registry for the controller, which learns the credentials, and the
+	// logger, which must not write them.
+	secrets := secretscrub.NewRegistry()
+	logManager.SetSecrets(secrets)
 	// Open the log file (if enabled) so the bootstrap message below
 	// also lands on disk. If the file cannot be opened, fall back to
 	// stdout-only rather than aborting startup.
 	if cfgErr := logManager.Configure(cfg.Logging, paths.LogFile); cfgErr != nil {
 		slog.Warn("open log file at startup; continuing with stdout only", "error", cfgErr, "path", paths.LogFile)
-		if _, lerr := logging.New(cfg.Logging); lerr != nil {
+		fallback, lerr := logging.New(cfg.Logging)
+		if lerr != nil {
 			return fmt.Errorf("configure logger: %w (fallback: %w)", cfgErr, lerr)
 		}
+		// The fallback became the default logger.
+		fallback.SetSecrets(secrets)
 	}
 
 	logManager.Logger("bootstrap").Info(
@@ -167,7 +175,8 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 		"build_date", appcore.BuildDateYMD(),
 	)
 
-	controller, err := appcore.NewController(paths.ConfigFile, logManager.Logger("controller"))
+	controller, err := appcore.NewController(paths.ConfigFile, logManager.Logger("controller"),
+		appcore.WithSecrets(secrets))
 	if err != nil {
 		return err
 	}
