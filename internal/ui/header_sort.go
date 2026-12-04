@@ -68,6 +68,10 @@ func (c *sortableHeaderCell) TappedSecondary(event *fyne.PointEvent) {
 }
 
 func (c *sortableHeaderCell) Cursor() desktop.Cursor {
+	if c.onTapped == nil {
+		return desktop.DefaultCursor
+	}
+
 	return desktop.PointerCursor
 }
 

@@ -62,6 +62,7 @@ type application struct {
 	trayAvailable     bool
 	settingsWindow    fyne.Window
 	serverSettings    *serverSettingsWindow
+	searchWindow      *searchWindow
 	pendingInvocation appcore.InvocationBatch
 
 	// updateChecker is nil when the update manager failed to construct; every
@@ -83,9 +84,11 @@ type application struct {
 	emptyStateMessage *widget.Label
 	emptyStateAction  *widget.Button
 	// Toolbar actions that need a selection; see syncSelectionActions.
-	removeButton      *buttonWithTooltip
-	startButton       *buttonWithTooltip
-	stopButton        *buttonWithTooltip
+	removeButton *buttonWithTooltip
+	startButton  *buttonWithTooltip
+	stopButton   *buttonWithTooltip
+	// searchButton is shown only while a search provider is configured.
+	searchButton      *buttonWithTooltip
 	filterEntry       *searchEntry
 	filterClear       *widget.Button
 	filterFieldButton *widget.Button
@@ -270,10 +273,16 @@ func (a *application) buildMainWindow() {
 		a.openServerSettingsWindow()
 	})
 
+	a.searchButton = newButtonWithTooltip(a.tooltipManager, theme.SearchIcon(), "Search torrents", func() {
+		a.openSearchWindow()
+	})
+	a.syncSearchAvailability()
+
 	a.stateSelect = a.buildStateFilterSelect()
 	searchBox := a.buildSearchBox()
 	leftTools := container.NewHBox(
 		addButton,
+		a.searchButton,
 		newToolbarSeparator(),
 		a.startButton,
 		a.stopButton,
@@ -721,6 +730,7 @@ func (a *application) openSettingsWindow() {
 			dialog.ShowError(fmt.Errorf("save search settings: %w", err), win)
 			return
 		}
+		a.syncSearchAvailability()
 
 		var saveWithFallback func(appcore.CredentialFallbackChoice)
 		saveWithFallback = func(fallback appcore.CredentialFallbackChoice) {
