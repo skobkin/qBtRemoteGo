@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"strings"
+	"time"
 
 	"github.com/skobkin/qbtremotego/internal/config"
 	"github.com/skobkin/qbtremotego/internal/search"
@@ -13,6 +14,9 @@ import (
 
 // magneticoTokenAccount names the keychain entry of the magnetico-web token.
 const magneticoTokenAccount = "search/magnetico"
+
+// searchKeychainReadTimeout leaves time to answer a wallet unlock prompt.
+const searchKeychainReadTimeout = 30 * time.Second
 
 // SearchProviders returns the search providers that are enabled and
 // configured. It does no I/O: a token kept in the system keychain is read when
@@ -215,7 +219,7 @@ func (c *Controller) readSearchSecret(ctx context.Context) (string, error) {
 	if c.secretStore == nil {
 		return "", errNoSecretStore
 	}
-	secret, err := callWithTimeout(startupCredentialTimeout, func() (string, error) {
+	secret, err := callWithTimeout(searchKeychainReadTimeout, func() (string, error) {
 		return c.secretStore.GetSecret(ctx, magneticoTokenAccount)
 	})
 	if err != nil {
@@ -230,10 +234,7 @@ func (c *Controller) setSearchSecret(ctx context.Context, token string) error {
 	if c.secretStore == nil {
 		return errNoSecretStore
 	}
-	_, err := callWithTimeout(startupCredentialTimeout, func() (struct{}, error) {
-		return struct{}{}, c.secretStore.SetSecret(ctx, magneticoTokenAccount, token)
-	})
-	if err != nil {
+	if err := c.secretStore.SetSecret(ctx, magneticoTokenAccount, token); err != nil {
 		return fmt.Errorf("store magnetico-web token in the system keychain: %w", err)
 	}
 
@@ -244,11 +245,7 @@ func (c *Controller) deleteSearchSecret(ctx context.Context) error {
 	if c.secretStore == nil {
 		return errNoSecretStore
 	}
-	_, err := callWithTimeout(startupCredentialTimeout, func() (struct{}, error) {
-		return struct{}{}, c.secretStore.DeleteSecret(ctx, magneticoTokenAccount)
-	})
-
-	return err
+	return c.secretStore.DeleteSecret(ctx, magneticoTokenAccount)
 }
 
 // magneticoProvider is the magnetico-web provider as handed to the UI: it
