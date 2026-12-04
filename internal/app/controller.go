@@ -15,6 +15,7 @@ import (
 	"github.com/skobkin/qbtremotego/internal/credentials"
 	"github.com/skobkin/qbtremotego/internal/platform"
 	"github.com/skobkin/qbtremotego/internal/qbt"
+	"github.com/skobkin/qbtremotego/internal/search/magnetico"
 )
 
 type Controller struct {
@@ -38,6 +39,13 @@ type Controller struct {
 	// building a client under the lock is cheap.
 	cachedClient       *qbt.Client
 	cachedClientConfig qbt.ClientConfig
+
+	// Search provider state (see search.go). secretStore is set once; the
+	// rest is guarded by stateMu.
+	secretStore        credentials.SecretStore
+	searchToken        string
+	cachedSearchClient *magnetico.Client
+	cachedSearchConfig magnetico.Config
 
 	// Background keychain retry state (see credential_retry.go).
 	// credentialRetryActive is guarded by stateMu; the channels are closed at
@@ -91,7 +99,11 @@ func newController(configPath string, logger *slog.Logger, store credentials.Sto
 		return nil, err
 	}
 
+	secretStore, _ := store.(credentials.SecretStore)
 	controller := &Controller{
+		secretStore: secretStore,
+		// Load keeps the token only for plaintext storage.
+		searchToken:         cfg.Search.Magnetico.Token,
 		configPath:          configPath,
 		config:              cfg,
 		logger:              logger,
@@ -141,6 +153,7 @@ func (c *Controller) SetLogger(logger *slog.Logger) {
 	c.platform = platform.NewManager(logger)
 	c.cachedClient = nil
 	c.cachedClientConfig = qbt.ClientConfig{}
+	c.cachedSearchClient = nil
 }
 
 func (c *Controller) SessionCredentials() credentials.Credentials {

@@ -147,7 +147,10 @@ func (c *Client) ID() string { return ProviderID }
 func (c *Client) Name() string { return ProviderName }
 
 // Capabilities implements search.Provider.
-func (c *Client) Capabilities() search.Capabilities {
+func (c *Client) Capabilities() search.Capabilities { return Capabilities() }
+
+// Capabilities describes what magnetico-web supports; it needs no client.
+func Capabilities() search.Capabilities {
 	return search.Capabilities{
 		SortFields: []search.SortField{
 			{Key: search.SortName, Label: "Name", MinQueryWord: minNameWord},
