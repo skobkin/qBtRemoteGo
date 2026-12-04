@@ -769,11 +769,11 @@ func (a *application) openSettingsWindow() {
 	})
 
 	tabs := container.NewAppTabs(
-		container.NewTabItem("Connection", container.NewPadded(connectionTabContent)),
-		container.NewTabItem("Torrent list", container.NewPadded(torrentListContent)),
-		container.NewTabItem("Adding", container.NewPadded(addingContent)),
-		container.NewTabItem("Integration", container.NewVScroll(container.NewPadded(integrationContent))),
-		container.NewTabItem("Application", container.NewPadded(applicationContent)),
+		newSettingsTab("Connection", connectionTabContent),
+		newSettingsTab("Torrent list", torrentListContent),
+		newSettingsTab("Adding", addingContent),
+		newSettingsTab("Integration", integrationContent),
+		newSettingsTab("Application", applicationContent),
 	)
 	tabs.SetTabLocation(container.TabLocationTop)
 

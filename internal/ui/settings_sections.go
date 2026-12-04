@@ -29,6 +29,12 @@ func (s *settingsSection) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(s.root)
 }
 
+// newSettingsTab builds a settings window tab. The content scrolls, so the
+// window can be made small and a tab can gain options without growing it.
+func newSettingsTab(title string, content fyne.CanvasObject) *container.TabItem {
+	return container.NewTabItem(title, container.NewVScroll(container.NewPadded(content)))
+}
+
 // integrationSettingsControls are the Integration tab's inputs.
 type integrationSettingsControls struct {
 	registerMagnet   fyne.CanvasObject

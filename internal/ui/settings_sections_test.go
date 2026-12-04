@@ -118,6 +118,23 @@ func TestSettingsWindowUsesFocusedTabs(t *testing.T) {
 	}
 }
 
+func TestSettingsTabsScroll(t *testing.T) {
+	app := newTorrentTableTestApp(t)
+	app.openSettingsWindow()
+	t.Cleanup(app.settingsWindow.Close)
+
+	tabs := findSettingsTabs(app.settingsWindow.Content())
+	if tabs == nil {
+		t.Fatal("settings window has no tabs")
+	}
+	for _, item := range tabs.Items {
+		scroll, ok := item.Content.(*container.Scroll)
+		if !ok || scroll.Direction != container.ScrollVerticalOnly {
+			t.Errorf("tab %q does not scroll vertically", item.Text)
+		}
+	}
+}
+
 func TestSettingsTabSections(t *testing.T) {
 	test.NewTempApp(t)
 	compact, details, mode := widget.NewCheck("", nil), widget.NewCheck("", nil), widget.NewSelect(nil, nil)
