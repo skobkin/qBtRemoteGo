@@ -16,6 +16,25 @@ type AppConfig struct {
 	Integration IntegrationConfig `json:"integration"`
 	Logging     LoggingConfig     `json:"logging"`
 	Updates     UpdatesConfig     `json:"updates"`
+	Search      SearchConfig      `json:"search"`
+}
+
+// SearchConfig holds the settings of the torrent search providers.
+type SearchConfig struct {
+	Magnetico MagneticoConfig `json:"magnetico"`
+}
+
+// MagneticoConfig configures the magnetico-web search provider.
+type MagneticoConfig struct {
+	Enabled bool   `json:"enabled"`
+	BaseURL string `json:"base_url,omitempty"`
+	// TokenStorage is where the API token is kept; empty until first saved.
+	TokenStorage CredentialStorageMode `json:"token_storage,omitempty"`
+	// Token is only persisted with plaintext storage.
+	Token string `json:"token,omitempty"` //nolint:gosec // User-managed API token persisted in the local app config.
+	// KeychainHasToken records that the system keychain holds the token, so
+	// it can be loaded when first needed.
+	KeychainHasToken bool `json:"keychain_has_token,omitempty"`
 }
 
 type ConnectionConfig struct {
@@ -172,6 +191,20 @@ func Normalize(cfg *AppConfig) {
 	cfg.Logging.Level = normalizeLogLevel(cfg.Logging.Level)
 	if cfg.Logging.Level == "" {
 		cfg.Logging.Level = def.Logging.Level
+	}
+
+	normalizeMagnetico(&cfg.Search.Magnetico)
+}
+
+func normalizeMagnetico(cfg *MagneticoConfig) {
+	cfg.BaseURL = strings.TrimSpace(cfg.BaseURL)
+	cfg.TokenStorage = normalizeCredentialStorage(cfg.TokenStorage)
+	cfg.Token = strings.TrimSpace(cfg.Token)
+	if cfg.TokenStorage != CredentialStoragePlaintext {
+		cfg.Token = ""
+	}
+	if cfg.TokenStorage != CredentialStorageKeychain {
+		cfg.KeychainHasToken = false
 	}
 }
 

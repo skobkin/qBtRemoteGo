@@ -594,3 +594,67 @@ func TestExtraColumnsAreValidSortAndWidthKeys(t *testing.T) {
 		t.Fatalf("column widths %v, want uploaded kept", cfg.UI.ColumnWidths)
 	}
 }
+
+func TestNormalizeMagneticoSearch(t *testing.T) {
+	tests := []struct {
+		name string
+		in   MagneticoConfig
+		want MagneticoConfig
+	}{
+		{name: "untouched defaults"},
+		{
+			name: "plaintext keeps the token",
+			in: MagneticoConfig{
+				Enabled: true, BaseURL: " https://example.org ", TokenStorage: " Plaintext ",
+				Token: " mgt_x ", KeychainHasToken: true,
+			},
+			want: MagneticoConfig{
+				Enabled: true, BaseURL: "https://example.org", TokenStorage: CredentialStoragePlaintext,
+				Token: "mgt_x",
+			},
+		},
+		{
+			name: "keychain never persists the token",
+			in:   MagneticoConfig{TokenStorage: CredentialStorageKeychain, Token: "mgt_x", KeychainHasToken: true},
+			want: MagneticoConfig{TokenStorage: CredentialStorageKeychain, KeychainHasToken: true},
+		},
+		{
+			name: "unset storage never persists the token",
+			in:   MagneticoConfig{Token: "mgt_x"},
+		},
+		{
+			name: "unknown storage means none",
+			in:   MagneticoConfig{TokenStorage: "vault", Token: "mgt_x"},
+			want: MagneticoConfig{TokenStorage: CredentialStorageNone},
+		},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			cfg := Default()
+			cfg.Search.Magnetico = tt.in
+			Normalize(&cfg)
+			if cfg.Search.Magnetico != tt.want {
+				t.Fatalf("magnetico = %#v, want %#v", cfg.Search.Magnetico, tt.want)
+			}
+		})
+	}
+}
+
+func TestSearchSettingsRoundTrip(t *testing.T) {
+	path := filepath.Join(t.TempDir(), "config.json")
+	cfg := Default()
+	cfg.Search.Magnetico = MagneticoConfig{
+		Enabled: true, BaseURL: "https://example.org", TokenStorage: CredentialStoragePlaintext, Token: "mgt_x",
+	}
+	if err := Save(path, cfg); err != nil {
+		t.Fatalf("save: %v", err)
+	}
+
+	loaded, err := Load(path)
+	if err != nil {
+		t.Fatalf("load: %v", err)
+	}
+	if loaded.Search != cfg.Search {
+		t.Fatalf("search = %#v", loaded.Search)
+	}
+}
