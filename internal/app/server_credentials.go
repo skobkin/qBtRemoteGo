@@ -32,6 +32,7 @@ func (c *Controller) RotateAPIKey(ctx context.Context) (string, error) {
 		logger.Warn("rotate server API key failed", "remote_url", remoteURL, "error", err)
 		return "", err
 	}
+	c.registerCredentials(credentials.Credentials{APIKey: key})
 	logger.Info("rotated server API key", "remote_url", remoteURL)
 
 	if c.LoginMethod() != config.AuthMethodAPIKey {

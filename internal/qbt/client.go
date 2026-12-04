@@ -21,6 +21,8 @@ import (
 	"strings"
 	"sync"
 	"time"
+
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 type Client struct {
@@ -30,6 +32,7 @@ type Client struct {
 	apiKey     string
 	httpClient *http.Client
 	logger     *slog.Logger
+	scrubber   func() *secretscrub.Scrubber
 
 	mu            sync.Mutex
 	authenticated bool // guarded by mu; login is single-flight under mu
@@ -49,6 +52,8 @@ type ClientConfig struct {
 }
 
 const (
+	errorTextSlack = 512
+
 	apiKeyPrefix = "qbt_"
 	apiKeyLength = 32
 )
@@ -147,7 +152,39 @@ func overrideDialAddr(addr, urlHost, overrideHost, overridePort string) string {
 	return net.JoinHostPort(overrideHost, port)
 }
 
-func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
+// Option adjusts a Client. Options are separate from ClientConfig, which
+// callers compare to decide whether a cached client is still current.
+type Option func(*Client)
+
+// WithScrubber keeps the secrets of the scrubber source returns out of the
+// client's errors.
+func WithScrubber(source func() *secretscrub.Scrubber) Option {
+	return func(c *Client) { c.scrubber = source }
+}
+
+// scrub returns the current scrubber; a nil one changes nothing.
+func (c *Client) scrub() *secretscrub.Scrubber {
+	if c.scrubber == nil {
+		return nil
+	}
+
+	return c.scrubber()
+}
+
+// errorText reads a response body to quote in an error: scrubbed, then cut to
+// limit bytes.
+func (c *Client) errorText(body io.Reader, limit int) string {
+	// Reading past the limit lets a secret that straddles it be recognized.
+	data, _ := io.ReadAll(io.LimitReader(body, int64(limit)+errorTextSlack))
+	text := c.scrub().Scrub(strings.TrimSpace(string(data)))
+	if len(text) > limit {
+		text = strings.ToValidUTF8(text[:limit], "")
+	}
+
+	return strings.TrimSpace(text)
+}
+
+func NewClient(cfg ClientConfig, logger *slog.Logger, opts ...Option) (*Client, error) {
 	base, err := url.Parse(strings.TrimSpace(cfg.URL))
 	if err != nil {
 		return nil, fmt.Errorf("parse URL: %w", err)
@@ -206,7 +243,7 @@ func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
 		}
 	}
 
-	return &Client{
+	client := &Client{
 		baseURL:  base,
 		username: cfg.Username,
 		password: cfg.Password,
@@ -217,7 +254,12 @@ func NewClient(cfg ClientConfig, logger *slog.Logger) (*Client, error) {
 			Transport: transport,
 		},
 		logger: logger,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(client)
+	}
+
+	return client, nil
 }
 
 func (c *Client) TestConnection(ctx context.Context) error {
@@ -251,7 +293,7 @@ func (c *Client) Version(ctx context.Context) (string, error) {
 	defer closeAndLog(c.logger, resp.Body, "close app/version response body")
 
 	if resp.StatusCode != http.StatusOK {
-		body := readLimitedResponseText(resp.Body, 2048)
+		body := c.errorText(resp.Body, 2048)
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
 		if c.apiKey != "" && (resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden) {
 			return "", fmt.Errorf(
@@ -409,9 +451,7 @@ func (c *Client) DefaultSavePath(ctx context.Context) (string, error) {
 
 	if resp.StatusCode != http.StatusOK {
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 2048))
-
-		return "", fmt.Errorf("app/defaultSavePath returned %s: %s", resp.Status, strings.TrimSpace(string(body)))
+		return "", fmt.Errorf("app/defaultSavePath returned %s: %s", resp.Status, c.errorText(resp.Body, 2048))
 	}
 
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096))
@@ -446,9 +486,7 @@ func (c *Client) AddTorrent(ctx context.Context, req AddRequest) error {
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
-		bodyBytes, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-
-		return fmt.Errorf("torrents/add returned %s: %s", resp.Status, strings.TrimSpace(string(bodyBytes)))
+		return fmt.Errorf("torrents/add returned %s: %s", resp.Status, c.errorText(resp.Body, 4096))
 	}
 
 	return nil
@@ -711,9 +749,7 @@ func (c *Client) postForm(ctx context.Context, endpoint string, form url.Values)
 
 	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusNoContent {
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
-
-		return fmt.Errorf("%s returned %s: %s", endpoint, resp.Status, strings.TrimSpace(string(body)))
+		return fmt.Errorf("%s returned %s: %s", endpoint, resp.Status, c.errorText(resp.Body, 4096))
 	}
 
 	return nil
@@ -777,13 +813,11 @@ func (c *Client) ensureAuthenticated(ctx context.Context) error {
 	case http.StatusOK:
 		text := readLimitedResponseText(resp.Body, 2048)
 		if !strings.EqualFold(text, "ok.") && !strings.EqualFold(text, "ok") {
-			return fmt.Errorf("authentication failed: %s", text)
+			return fmt.Errorf("authentication failed: %s", c.scrub().Scrub(text))
 		}
 	case http.StatusNoContent:
 	default:
-		text := readLimitedResponseText(resp.Body, 2048)
-
-		return fmt.Errorf("auth/login returned %s: %s", resp.Status, text)
+		return fmt.Errorf("auth/login returned %s: %s", resp.Status, c.errorText(resp.Body, 2048))
 	}
 
 	c.authenticated = true
@@ -843,13 +877,12 @@ func (c *Client) doJSON(req *http.Request, target any) error {
 
 	if resp.StatusCode != http.StatusOK {
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
-		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
 		return &statusError{
 			path:   req.URL.Path,
 			status: resp.Status,
 			code:   resp.StatusCode,
-			body:   strings.TrimSpace(string(body)),
+			body:   c.errorText(resp.Body, 4096),
 		}
 	}
 
@@ -901,7 +934,7 @@ func (c *Client) execute(req *http.Request) (*http.Response, error) {
 	// #nosec G704 -- qbtremotego is a desktop client that intentionally talks to a
 	// user-configured qBittorrent server over http(s); requests are built from the
 	// validated base URL in newRequest and enforced again here before dispatch.
-	resp, err := c.httpClient.Do(req)
+	resp, err := secretscrub.WrapDoer(c.scrub(), c.httpClient).Do(req)
 	if err != nil {
 		return nil, err
 	}

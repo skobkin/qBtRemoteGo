@@ -8,6 +8,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 // ProblemError is a non-successful API response (RFC 9457 problem document).
@@ -49,7 +51,7 @@ func (e *ProblemError) retryHint() string {
 
 // problemFromResponse builds the error of a failed response. Proxies in front
 // of the instance may answer with other bodies, which are not repeated.
-func problemFromResponse(resp *http.Response) error {
+func problemFromResponse(resp *http.Response, scrubber *secretscrub.Scrubber) error {
 	var body struct {
 		Type   string `json:"type"`
 		Title  string `json:"title"`
@@ -59,10 +61,10 @@ func problemFromResponse(resp *http.Response) error {
 	_ = json.NewDecoder(io.LimitReader(resp.Body, maxErrorBytes)).Decode(&body)
 
 	problem := &ProblemError{
-		Type:   body.Type,
-		Title:  strings.TrimSpace(body.Title),
+		Type:   scrubber.Scrub(body.Type),
+		Title:  scrubber.Scrub(strings.TrimSpace(body.Title)),
 		Status: resp.StatusCode,
-		Detail: strings.TrimSpace(body.Detail),
+		Detail: scrubber.Scrub(strings.TrimSpace(body.Detail)),
 	}
 	if problem.Title == "" {
 		problem.Title = http.StatusText(resp.StatusCode)

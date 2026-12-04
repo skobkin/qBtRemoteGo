@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/skobkin/qbtremotego/internal/search"
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 const (
@@ -56,6 +57,26 @@ type Client struct {
 	timeout    time.Duration
 	httpClient *http.Client
 	logger     *slog.Logger
+	scrubber   func() *secretscrub.Scrubber
+}
+
+// Option adjusts a Client. Options are separate from Config, which callers
+// compare to decide whether a cached client is still current.
+type Option func(*Client)
+
+// WithScrubber keeps the secrets of the scrubber source returns out of the
+// client's errors.
+func WithScrubber(source func() *secretscrub.Scrubber) Option {
+	return func(c *Client) { c.scrubber = source }
+}
+
+// scrub returns the current scrubber; a nil one changes nothing.
+func (c *Client) scrub() *secretscrub.Scrubber {
+	if c.scrubber == nil {
+		return nil
+	}
+
+	return c.scrubber()
 }
 
 var (
@@ -103,7 +124,7 @@ func ValidateToken(token string) error {
 }
 
 // NewClient validates the configuration; it performs no network requests.
-func NewClient(cfg Config, logger *slog.Logger) (*Client, error) {
+func NewClient(cfg Config, logger *slog.Logger, opts ...Option) (*Client, error) {
 	base, err := NormalizeBaseURL(cfg.BaseURL)
 	if err != nil {
 		return nil, err
@@ -116,7 +137,7 @@ func NewClient(cfg Config, logger *slog.Logger) (*Client, error) {
 		timeout = DefaultTimeout
 	}
 
-	return &Client{
+	client := &Client{
 		baseURL: base,
 		token:   strings.TrimSpace(cfg.Token),
 		timeout: timeout,
@@ -124,7 +145,12 @@ func NewClient(cfg Config, logger *slog.Logger) (*Client, error) {
 			CheckRedirect: sameOriginRedirect,
 		},
 		logger: logger,
-	}, nil
+	}
+	for _, opt := range opts {
+		opt(client)
+	}
+
+	return client, nil
 }
 
 // sameOriginRedirect keeps the bearer token on the configured origin: the
@@ -347,7 +373,7 @@ func (c *Client) get(ctx context.Context, endpoint string, params url.Values, ta
 
 	// #nosec G704 -- the request goes to the user-configured instance; the URL is
 	// built from the validated base URL and redirects are limited to its origin.
-	resp, err := c.httpClient.Do(req)
+	resp, err := secretscrub.WrapDoer(c.scrub(), c.httpClient).Do(req)
 	if err != nil {
 		return fmt.Errorf("magnetico-web request: %w", err)
 	}
@@ -358,7 +384,7 @@ func (c *Client) get(ctx context.Context, endpoint string, params url.Values, ta
 	}()
 
 	if resp.StatusCode != http.StatusOK {
-		return problemFromResponse(resp)
+		return problemFromResponse(resp, c.scrub())
 	}
 	if err := json.NewDecoder(io.LimitReader(resp.Body, maxBodyBytes)).Decode(target); err != nil {
 		return fmt.Errorf("unexpected response from magnetico-web (check the base URL): %w", err)

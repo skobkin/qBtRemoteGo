@@ -306,6 +306,7 @@ func (c *Controller) applyKeychainCredentials(creds credentials.Credentials) boo
 		c.config.Connection.AuthMethod = method
 		c.logger.Info("kept password auth for credentials stored before auth methods existed")
 	}
+	c.registerCredentials(creds)
 	c.sessionCredentials = canonicalCredentials(method, creds)
 	c.credentialStatus = credentials.Status{
 		Backend: credentials.BackendName(),

@@ -16,11 +16,14 @@ import (
 	"github.com/skobkin/qbtremotego/internal/platform"
 	"github.com/skobkin/qbtremotego/internal/qbt"
 	"github.com/skobkin/qbtremotego/internal/search/magnetico"
+	"github.com/skobkin/qbtremotego/internal/secretscrub"
 )
 
 type Controller struct {
 	configPath      string
 	credentialStore credentials.Store
+	// secrets is set once and safe for concurrent use (see scrubbing.go).
+	secrets *secretscrub.Registry
 
 	// stateMu guards the state shared between the UI thread (which mutates
 	// settings) and the poll / details fetch goroutines (which read it): the
@@ -109,12 +112,17 @@ func newController(configPath string, logger *slog.Logger, store credentials.Sto
 		logger:              logger,
 		platform:            platform.NewManager(logger),
 		credentialStore:     store,
+		secrets:             secretscrub.NewRegistry(),
 		credentialRetryStop: make(chan struct{}),
 		credentialRetryDone: make(chan struct{}),
 	}
+	// Plaintext secrets are known already, before anything can log them.
+	controller.registerCredentials(credentials.Credentials{Password: cfg.Connection.Password, APIKey: cfg.Connection.APIKey})
+	controller.registerSearchToken(cfg.Search.Magnetico.Token)
 	if err := controller.loadSessionCredentials(context.Background()); err != nil {
 		return nil, err
 	}
+	controller.registerCredentials(controller.sessionCredentials)
 	// Stored credentials that were not loaded yet (e.g. the wallet was still
 	// unlocking at boot) are re-read in the background instead of failing the
 	// whole session.
@@ -171,6 +179,7 @@ func (c *Controller) CredentialStatus() credentials.Status {
 }
 
 func (c *Controller) setSessionCredentials(creds credentials.Credentials) {
+	c.registerCredentials(creds)
 	c.stateMu.Lock()
 	c.sessionCredentials = creds
 	c.stateMu.Unlock()
@@ -193,6 +202,7 @@ func (c *Controller) SaveSettings(
 	// Keep only credentials for the active auth method; inactive ones must not
 	// reach the keychain, the config file, or the session.
 	creds = canonicalCredentials(cfg.Connection.AuthMethod, creds)
+	c.registerCredentials(creds)
 
 	// Edits are applied to the latest in-memory config (see persistConfig), not
 	// to a snapshot taken when the settings window opened, so they can never
@@ -308,11 +318,13 @@ func (c *Controller) SyncIntegrations() []error {
 }
 
 func (c *Controller) TestConnection(ctx context.Context, cfg config.ConnectionConfig, creds credentials.Credentials) error {
+	c.registerCredentials(creds)
 	qcfg, err := connectionClientConfig(cfg, creds)
 	if err != nil {
 		return err
 	}
-	client, err := qbt.NewClient(qcfg, c.currentLogger().With("remote", strings.TrimSpace(cfg.URL)))
+	client, err := qbt.NewClient(qcfg, c.currentLogger().With("remote", strings.TrimSpace(cfg.URL)),
+		qbt.WithScrubber(c.secrets.Current))
 	if err != nil {
 		return err
 	}
@@ -1362,7 +1374,7 @@ func (c *Controller) client() (*qbt.Client, error) {
 		return c.cachedClient, nil
 	}
 
-	client, err := qbt.NewClient(qcfg, c.logger)
+	client, err := qbt.NewClient(qcfg, c.logger, qbt.WithScrubber(c.secrets.Current))
 	if err != nil {
 		return nil, err
 	}

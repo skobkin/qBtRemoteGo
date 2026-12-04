@@ -56,6 +56,7 @@ func (c *Controller) SearchToken() string {
 // On error nothing is persisted.
 func (c *Controller) SaveSearchSettings(ctx context.Context, cfg config.SearchConfig, token string) error {
 	token = strings.TrimSpace(token)
+	c.registerSearchToken(token)
 	next := cfg.Magnetico
 	next.BaseURL = strings.TrimSpace(next.BaseURL)
 	previous := c.Config().Search.Magnetico
@@ -135,7 +136,9 @@ func (c *Controller) TestSearchProvider(ctx context.Context, cfg config.Magnetic
 		}
 		token = stored
 	}
-	client, err := magnetico.NewClient(magnetico.Config{BaseURL: cfg.BaseURL, Token: token}, c.currentLogger())
+	c.registerSearchToken(token)
+	client, err := magnetico.NewClient(magnetico.Config{BaseURL: cfg.BaseURL, Token: token}, c.currentLogger(),
+		magnetico.WithScrubber(c.secrets.Current))
 	if err != nil {
 		return err
 	}
@@ -196,7 +199,7 @@ func (c *Controller) magneticoClient(ctx context.Context) (*magnetico.Client, er
 	if c.cachedSearchClient != nil && c.cachedSearchConfig == key {
 		return c.cachedSearchClient, nil
 	}
-	client, err := magnetico.NewClient(key, c.logger)
+	client, err := magnetico.NewClient(key, c.logger, magnetico.WithScrubber(c.secrets.Current))
 	if err != nil {
 		return nil, err
 	}
@@ -218,6 +221,7 @@ func (c *Controller) readSearchSecret(ctx context.Context) (string, error) {
 	if err != nil {
 		return "", fmt.Errorf("read magnetico-web token from the system keychain: %w", err)
 	}
+	c.registerSearchToken(secret)
 
 	return secret, nil
 }
