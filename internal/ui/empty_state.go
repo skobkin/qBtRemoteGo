@@ -79,7 +79,7 @@ func (a *application) clearFilters() {
 	if a.filterEntry != nil {
 		a.filterEntry.SetText("")
 	}
-	a.filterQuery = ""
-	a.syncFilterClear("")
+	// SetText arms the typing debounce; clearing applies at once instead.
+	a.applyFilterQueryNow("")
 	a.setStateFilter(appcore.StateAll)
 }

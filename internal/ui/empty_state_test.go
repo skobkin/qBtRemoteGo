@@ -61,6 +61,11 @@ func TestEmptyStateClearFiltersResetsSearchAndState(t *testing.T) {
 	if app.emptyState.Visible() {
 		t.Fatal("empty state still visible after clearing filters")
 	}
+	// A pending debounce would refresh the list again later; under the test
+	// driver that runs on the timer's goroutine, inside whatever test is next.
+	if app.filterTimer.Stop() {
+		t.Fatal("clearing the filters left a search debounce pending")
+	}
 }
 
 func TestEmptyStateShowsNoTorrentsWhenServerIsEmpty(t *testing.T) {
