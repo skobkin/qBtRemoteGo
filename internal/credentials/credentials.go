@@ -48,6 +48,15 @@ type Store interface {
 	Delete(context.Context) error
 }
 
+// SecretStore keeps single secrets, each in its own keychain entry named by
+// account. The store returned by NewStore implements it. A missing entry is
+// reported by GetSecret as an error that satisfies IsNotStored.
+type SecretStore interface {
+	GetSecret(ctx context.Context, account string) (string, error)
+	SetSecret(ctx context.Context, account string, secret string) error
+	DeleteSecret(ctx context.Context, account string) error
+}
+
 type Error struct {
 	state State
 	err   error
@@ -172,6 +181,35 @@ func (s *keyringStore) Delete(_ context.Context) error {
 	}
 
 	return classifyError("delete keychain credentials", err)
+}
+
+// GetSecret implements SecretStore.
+func (s *keyringStore) GetSecret(_ context.Context, account string) (string, error) {
+	secret, err := s.get(serviceName, account)
+	if err != nil {
+		return "", classifyError("read keychain secret", err)
+	}
+
+	return secret, nil
+}
+
+// SetSecret implements SecretStore.
+func (s *keyringStore) SetSecret(_ context.Context, account string, secret string) error {
+	if err := s.set(serviceName, account, secret); err != nil {
+		return classifyError("write keychain secret", err)
+	}
+
+	return nil
+}
+
+// DeleteSecret implements SecretStore.
+func (s *keyringStore) DeleteSecret(_ context.Context, account string) error {
+	err := s.del(serviceName, account)
+	if err == nil || errors.Is(err, keyring.ErrNotFound) {
+		return nil
+	}
+
+	return classifyError("delete keychain secret", err)
 }
 
 func statusForState(backend string, state State, detail string) Status {

@@ -190,3 +190,71 @@ func TestBackendName(t *testing.T) {
 		t.Fatal("expected BackendName to match the internal backend name")
 	}
 }
+
+func TestNamedSecretsAreStoredPerAccount(t *testing.T) {
+	entries := map[string]string{}
+	store, ok := NewStoreForTests(
+		func(service, user string) (string, error) {
+			value, ok := entries[service+"|"+user]
+			if !ok {
+				return "", keyring.ErrNotFound
+			}
+			return value, nil
+		},
+		func(service, user, password string) error {
+			entries[service+"|"+user] = password
+			return nil
+		},
+		func(service, user string) error {
+			if _, ok := entries[service+"|"+user]; !ok {
+				return keyring.ErrNotFound
+			}
+			delete(entries, service+"|"+user)
+			return nil
+		},
+	).(SecretStore)
+	if !ok {
+		t.Fatal("expected the keyring store to store named secrets")
+	}
+	ctx := context.Background()
+
+	if _, err := store.GetSecret(ctx, "search/example"); !IsNotStored(err) {
+		t.Fatalf("expected a not-stored error, got %v", err)
+	}
+	if err := store.SetSecret(ctx, "search/example", "mgt_value"); err != nil {
+		t.Fatalf("set: %v", err)
+	}
+	if got := entries["qbtremotego|search/example"]; got != "mgt_value" {
+		t.Fatalf("entries = %#v", entries)
+	}
+	got, err := store.GetSecret(ctx, "search/example")
+	if err != nil || got != "mgt_value" {
+		t.Fatalf("get = %q, %v", got, err)
+	}
+	for range 2 { // deleting a missing entry is not an error
+		if err := store.DeleteSecret(ctx, "search/example"); err != nil {
+			t.Fatalf("delete: %v", err)
+		}
+	}
+	if len(entries) != 0 {
+		t.Fatalf("entries = %#v", entries)
+	}
+}
+
+func TestNamedSecretErrorsAreClassified(t *testing.T) {
+	failing := errors.New("the keyring is locked")
+	store := &keyringStore{
+		get: func(string, string) (string, error) { return "", failing },
+		set: func(string, string, string) error { return failing },
+		del: func(string, string) error { return failing },
+	}
+	ctx := context.Background()
+
+	_, getErr := store.GetSecret(ctx, "a")
+	for _, err := range []error{getErr, store.SetSecret(ctx, "a", "b"), store.DeleteSecret(ctx, "a")} {
+		var credErr *Error
+		if !errors.As(err, &credErr) || credErr.State() != StateLocked {
+			t.Fatalf("expected a locked keychain error, got %v", err)
+		}
+	}
+}
