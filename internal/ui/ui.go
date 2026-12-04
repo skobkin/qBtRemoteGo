@@ -539,11 +539,15 @@ func (a *application) openSettingsWindow() {
 		logToFile:      logToFile,
 	})
 
+	magneticoForm := newMagneticoSettingsForm(cfg.Search.Magnetico, a.controller.SearchToken(), a.controller.SearchTokenStored())
+	magneticoForm.setTester(a.controller.TestSearchProvider)
+
 	integrationContent := integrationSettingsContent(integrationSettingsControls{
 		registerMagnet:   registerMagnet,
 		registerTorrent:  registerTorrent,
 		startWithSystem:  startWithSystem,
 		notifyOnComplete: notifyOnComplete,
+		search:           []fyne.CanvasObject{magneticoForm.root},
 	})
 
 	testButton := widget.NewButton("Test connection", func() {
@@ -706,6 +710,18 @@ func (a *application) openSettingsWindow() {
 			}
 		}
 
+		if err := magneticoForm.validate(); err != nil {
+			dialog.ShowError(err, win)
+			return
+		}
+		// Search settings go first: if their token cannot be stored, nothing
+		// else is saved either.
+		searchSettings := config.SearchConfig{Magnetico: magneticoForm.config()}
+		if err := a.controller.SaveSearchSettings(context.Background(), searchSettings, magneticoForm.tokenInput()); err != nil {
+			dialog.ShowError(fmt.Errorf("save search settings: %w", err), win)
+			return
+		}
+
 		var saveWithFallback func(appcore.CredentialFallbackChoice)
 		saveWithFallback = func(fallback appcore.CredentialFallbackChoice) {
 			result, err := a.controller.SaveSettings(context.Background(), updated, editedCreds, fallback)
@@ -737,7 +753,7 @@ func (a *application) openSettingsWindow() {
 		container.NewTabItem("Connection", container.NewPadded(connectionTabContent)),
 		container.NewTabItem("Torrent list", container.NewPadded(torrentListContent)),
 		container.NewTabItem("Adding", container.NewPadded(addingContent)),
-		container.NewTabItem("Integration", container.NewPadded(integrationContent)),
+		container.NewTabItem("Integration", container.NewVScroll(container.NewPadded(integrationContent))),
 		container.NewTabItem("Application", container.NewPadded(applicationContent)),
 	)
 	tabs.SetTabLocation(container.TabLocationTop)

@@ -35,10 +35,13 @@ type integrationSettingsControls struct {
 	registerTorrent  fyne.CanvasObject
 	startWithSystem  fyne.CanvasObject
 	notifyOnComplete fyne.CanvasObject
+	// search holds one settings block per search provider.
+	search []fyne.CanvasObject
 }
 
 // integrationSettingsContent lays out the Integration tab: OS integration
-// (handlers, autostart) and desktop notifications as separate sections.
+// (handlers, autostart), search providers and desktop notifications as
+// separate sections.
 func integrationSettingsContent(c integrationSettingsControls) fyne.CanvasObject {
 	system := []fyne.CanvasObject{widget.NewForm(
 		widget.NewFormItem("Register magnet handler", c.registerMagnet),
@@ -53,6 +56,8 @@ func integrationSettingsContent(c integrationSettingsControls) fyne.CanvasObject
 
 	return container.NewVBox(
 		newSettingsSection("System integration", system...),
+		widget.NewSeparator(),
+		newSettingsSection("Search", c.search...),
 		widget.NewSeparator(),
 		newSettingsSection("Notifications", widget.NewForm(
 			widget.NewFormItem("Notify when downloads finish", c.notifyOnComplete),
