@@ -132,7 +132,7 @@ paths:
                 type: array
                 items: {type: string}
         "400": {description: Invalid directory path or mode.}
-        "404": {description: Directory does not exist.}
+        "404": {description: 'Directory does not exist. The text is translatable, and unknown endpoints answer 404 too.'}
 
   /app/preferences:
     get:

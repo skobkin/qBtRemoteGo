@@ -565,32 +565,81 @@ func (c *Client) Delete(ctx context.Context, hashes []string, deleteFiles bool) 
 	})
 }
 
+// ErrDirectoryNotExist reports that a typed path is not a directory on the
+// server (yet).
+var ErrDirectoryNotExist = errors.New("directory does not exist")
+
+// DirectorySuggestions lists the server directories matching the typed path.
+// When the path itself is not a directory there, it returns the matches along
+// with ErrDirectoryNotExist.
 func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]string, error) {
+	path = strings.TrimSpace(path)
 	parent, prefix := splitRemotePath(path)
 	if parent == "" {
 		return nil, nil
 	}
 
-	query := url.Values{}
-	query.Set("dirPath", parent)
-	query.Set("mode", "dirs")
-
-	var raw []string
-	if err := c.getJSON(ctx, "app/getDirectoryContent", query, &raw); err != nil {
+	raw, err := c.subdirectories(ctx, parent)
+	if err != nil {
+		// A 404 also answers an unknown endpoint (qBittorrent before 5.0), so
+		// trust it only if the server can list the filesystem root.
+		if isNotFound(err) && c.canListRoot(ctx, path) {
+			return nil, ErrDirectoryNotExist
+		}
 		return nil, err
 	}
 
 	out := make([]string, 0, len(raw))
+	listed := prefix == ""
 	for _, item := range raw {
 		name := pathBase(item)
 		if prefix != "" && !strings.HasPrefix(strings.ToLower(name), strings.ToLower(prefix)) {
 			continue
 		}
+		listed = listed || name == prefix
 		out = append(out, item)
 	}
 	slices.Sort(out)
 
+	// The listing leaves out hidden directories and the server may ignore
+	// case, so ask for the path itself before calling it missing.
+	if !listed {
+		if _, err := c.subdirectories(ctx, path); isNotFound(err) {
+			return out, ErrDirectoryNotExist
+		}
+	}
+
 	return out, nil
+}
+
+func (c *Client) subdirectories(ctx context.Context, dir string) ([]string, error) {
+	query := url.Values{}
+	query.Set("dirPath", dir)
+	query.Set("mode", "dirs")
+
+	var out []string
+	if err := c.getJSON(ctx, "app/getDirectoryContent", query, &out); err != nil {
+		return nil, err
+	}
+
+	return out, nil
+}
+
+// canListRoot reports whether the server lists the filesystem root of path: "/"
+// or a Windows drive such as `C:\`.
+func (c *Client) canListRoot(ctx context.Context, path string) bool {
+	var root string
+	switch {
+	case strings.HasPrefix(path, "/"):
+		root = "/"
+	case len(path) >= 3 && path[1] == ':' && strings.ContainsRune(`/\`, rune(path[2])):
+		root = path[:3]
+	default:
+		return false
+	}
+	_, err := c.subdirectories(ctx, root)
+
+	return err == nil
 }
 
 func splitRemotePath(path string) (string, string) {
@@ -758,6 +807,24 @@ func (c *Client) newRequest(ctx context.Context, method string, endpoint string,
 	return req, nil
 }
 
+// statusError is a non-200 API answer.
+type statusError struct {
+	path   string
+	status string
+	code   int
+	body   string
+}
+
+func (e *statusError) Error() string {
+	return fmt.Sprintf("%s returned %s: %s", e.path, e.status, e.body)
+}
+
+func isNotFound(err error) bool {
+	var answer *statusError
+
+	return errors.As(err, &answer) && answer.code == http.StatusNotFound
+}
+
 func (c *Client) doJSON(req *http.Request, target any) error {
 	resp, err := c.execute(req)
 	if err != nil {
@@ -769,7 +836,12 @@ func (c *Client) doJSON(req *http.Request, target any) error {
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
 		body, _ := io.ReadAll(io.LimitReader(resp.Body, 4096))
 
-		return fmt.Errorf("%s returned %s: %s", req.URL.Path, resp.Status, strings.TrimSpace(string(body)))
+		return &statusError{
+			path:   req.URL.Path,
+			status: resp.Status,
+			code:   resp.StatusCode,
+			body:   strings.TrimSpace(string(body)),
+		}
 	}
 
 	if err := json.NewDecoder(resp.Body).Decode(target); err != nil {

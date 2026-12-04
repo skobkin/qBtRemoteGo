@@ -921,6 +921,81 @@ func TestDirectorySuggestionsFiltersPrefix(t *testing.T) {
 	}
 }
 
+// The typed path is reported missing only when the server says so: its 404
+// text is translatable and shared with unknown endpoints, and its listing
+// leaves out hidden directories.
+func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
+	directories := map[string]string{
+		"/":              `["/data"]`,
+		"/data":          `["/data/alpha","/data/alpine"]`,
+		"/data/alpha":    `[]`,
+		"/data/.hidden":  `[]`,
+		`D:\`:            `[]`,
+		"/broken-parent": "",
+	}
+
+	tests := []struct {
+		name        string
+		path        string
+		unsupported bool
+		wantItems   int
+		wantMissing bool
+		wantErr     bool
+	}{
+		{name: "existing directory", path: "/data/alpha", wantItems: 1},
+		{name: "existing with trailing slash", path: "/data/alpha/"},
+		{name: "hidden directory left out of the listing", path: "/data/.hidden"},
+		{name: "partial name", path: "/data/al", wantItems: 2, wantMissing: true},
+		{name: "new directory", path: "/data/new", wantMissing: true},
+		{name: "new directory with trailing slash", path: "/data/new/", wantMissing: true},
+		{name: "new nested directory", path: "/data/new/sub", wantMissing: true},
+		{name: "new directory on a Windows drive", path: `D:\new\sub`, wantMissing: true},
+		{name: "server without the endpoint", path: "/data/new/sub", unsupported: true, wantErr: true},
+		{name: "server failure", path: "/broken-parent/sub", wantErr: true},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				if r.URL.Path == "/api/v2/auth/login" {
+					_, _ = io.WriteString(w, "Ok.")
+					return
+				}
+				dir := r.URL.Query().Get("dirPath")
+				if len(dir) > 1 && dir != `D:\` {
+					dir = strings.TrimRight(dir, `/\`)
+				}
+				listing, found := directories[dir]
+				switch {
+				case tt.unsupported || !found:
+					http.Error(w, "Not Found", http.StatusNotFound)
+				case listing == "":
+					http.Error(w, "boom", http.StatusInternalServerError)
+				default:
+					_, _ = io.WriteString(w, listing)
+				}
+			}))
+			defer server.Close()
+
+			client, err := NewClient(ClientConfig{URL: server.URL, Username: "user", Password: "pass"}, slog.Default())
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+
+			items, err := client.DirectorySuggestions(context.Background(), tt.path)
+			if got := errors.Is(err, ErrDirectoryNotExist); got != tt.wantMissing {
+				t.Errorf("missing = %v (error %v), want %v", got, err, tt.wantMissing)
+			}
+			if got := err != nil && !errors.Is(err, ErrDirectoryNotExist); got != tt.wantErr {
+				t.Errorf("failure = %v (error %v), want %v", got, err, tt.wantErr)
+			}
+			if len(items) != tt.wantItems {
+				t.Errorf("items %#v, want %d", items, tt.wantItems)
+			}
+		})
+	}
+}
+
 func TestDefaultSavePathLoadsServerValue(t *testing.T) {
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {

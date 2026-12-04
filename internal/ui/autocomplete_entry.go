@@ -14,12 +14,16 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/skobkin/qbtremotego/internal/qbt"
 )
 
 const (
 	pathAutocompleteDelay      = 400 * time.Millisecond
 	maxAutocompletePopupItems  = 6
 	maxAutocompletePopupHeight = 220
+	// newDirectoryNotice is the status for a path the server doesn't have.
+	newDirectoryNotice = "Directory doesn't exist yet; qBittorrent will try to create it."
 )
 
 type autocompleteFetcher func(context.Context, string) ([]string, error)
@@ -247,7 +251,9 @@ func (e *pathAutocompleteEntry) runRemoteFetch(generation uint64, query string) 
 		if !e.isCurrentGeneration(generation) || e.Text != query {
 			return
 		}
-		if err != nil {
+		// A missing directory is no failure: its matches are still suggested.
+		missing := errors.Is(err, qbt.ErrDirectoryNotExist)
+		if err != nil && !missing {
 			if errors.Is(err, context.Canceled) {
 				return
 			}
@@ -257,7 +263,11 @@ func (e *pathAutocompleteEntry) runRemoteFetch(generation uint64, query string) 
 			return
 		}
 		if e.status != nil {
-			e.status("")
+			if missing {
+				e.status(newDirectoryNotice)
+			} else {
+				e.status("")
+			}
 		}
 		e.setSuggestions(mergeAutocompleteSuggestions(query, remote, e.recentPaths))
 	})
@@ -562,6 +572,10 @@ func (e *pathAutocompleteEntry) acceptSuggestion(index int) {
 	e.suppressChange = true
 	e.SetText(value)
 	e.suppressChange = false
+	// No lookup follows, so drop a status about the replaced text.
+	if e.status != nil {
+		e.status("")
+	}
 	e.CursorRow = 0
 	e.CursorColumn = utf8.RuneCountInString(value)
 	e.Refresh()

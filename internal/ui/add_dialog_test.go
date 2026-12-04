@@ -11,6 +11,8 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/skobkin/qbtremotego/internal/qbt"
 )
 
 func TestSubmitEntryCtrlEnterAndEscape(t *testing.T) {
@@ -225,10 +227,10 @@ func TestAddDialogStatusDoesNotMoveButtons(t *testing.T) {
 	}
 }
 
-// failPathSuggestions types a directory that does not exist yet and delivers
-// the server's 404 the way the debounced fetch would.
-func failPathSuggestions(t *testing.T, entry *pathAutocompleteEntry) {
-	t.Helper()
+// answerPathLookup types a directory that does not exist yet and delivers the
+// lookup's outcome the way the debounced fetch would. It returns the status
+// message the entry reported.
+func answerPathLookup(entry *pathAutocompleteEntry, lookupErr error) string {
 	const path = "/downloads/a-directory-that-does-not-exist-yet/"
 
 	var message string
@@ -239,39 +241,56 @@ func failPathSuggestions(t *testing.T, entry *pathAutocompleteEntry) {
 	}
 	entry.debounceDelay = time.Hour
 	entry.fetcher = func(context.Context, string) ([]string, error) {
-		return nil, errors.New("/api/v2/app/getDirectoryContent returned 404 Not Found: Directory does not exist")
+		return nil, lookupErr
 	}
 	entry.SetText(path)
 	entry.runRemoteFetch(entry.currentGeneration(), path)
 
-	if !strings.HasPrefix(message, "Path suggestions unavailable") {
-		t.Fatalf("status %q, want the path suggestion failure", message)
-	}
+	return message
 }
 
-func TestAddDialogNewDirectoryKeepsButtonsInPlace(t *testing.T) {
-	app := newTorrentTableTestApp(t)
-	d := app.openAddWindowWith(nil, addWindowOptions{})
-	t.Cleanup(d.win.Close)
-	minSize := d.win.Content().MinSize()
-
-	failPathSuggestions(t, d.savePathEntry)
-
-	if got := d.win.Content().MinSize(); got != minSize {
-		t.Fatalf("content min size %v, want it unchanged at %v", got, minSize)
+// A new directory is the usual reason for a status message while adding: it
+// must read as a notice, not a failure, and leave the dialog as it was.
+func TestPathDialogsReportNewDirectoryInPlace(t *testing.T) {
+	failure := errors.New("request GET http://qbittorrent.example.invalid:8080/api/v2/app/getDirectoryContent: context deadline exceeded")
+	lookups := []struct {
+		name      string
+		lookupErr error
+		want      string
+	}{
+		{"new directory", qbt.ErrDirectoryNotExist, newDirectoryNotice},
+		{"lookup failure", failure, "Path suggestions unavailable: " + failure.Error()},
 	}
-}
+	dialogs := []struct {
+		name string
+		open func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry)
+	}{
+		{"add torrent", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry) {
+			d := newTorrentTableTestApp(t).openAddWindowWith(nil, addWindowOptions{})
+			t.Cleanup(d.win.Close)
+			return d.win.Content(), d.savePathEntry
+		}},
+		{"set location", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry) {
+			test.NewTempApp(t)
+			content, entry := newSetLocationContent(nil, nil)
+			t.Cleanup(entry.Close)
+			return content, entry
+		}},
+	}
+	for _, dlg := range dialogs {
+		for _, tt := range lookups {
+			t.Run(dlg.name+"/"+tt.name, func(t *testing.T) {
+				content, entry := dlg.open(t)
+				minSize := content.MinSize()
 
-func TestSetLocationNewDirectoryKeepsDialogSize(t *testing.T) {
-	test.NewTempApp(t)
-	content, entry := newSetLocationContent(nil, nil)
-	t.Cleanup(entry.Close)
-	minSize := content.MinSize()
-
-	failPathSuggestions(t, entry)
-
-	if got := content.MinSize(); got != minSize {
-		t.Fatalf("content min size %v, want it unchanged at %v", got, minSize)
+				if got := answerPathLookup(entry, tt.lookupErr); got != tt.want {
+					t.Errorf("status %q, want %q", got, tt.want)
+				}
+				if got := content.MinSize(); got != minSize {
+					t.Errorf("content min size %v, want it unchanged at %v", got, minSize)
+				}
+			})
+		}
 	}
 }
 

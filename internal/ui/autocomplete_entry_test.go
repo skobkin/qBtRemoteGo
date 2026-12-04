@@ -11,6 +11,8 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
 	"fyne.io/fyne/v2/theme"
+
+	"github.com/skobkin/qbtremotego/internal/qbt"
 )
 
 func TestFilterMatchingPaths(t *testing.T) {
@@ -181,6 +183,33 @@ func TestPathAutocompleteEntryDropsResultOlderThanCurrentText(t *testing.T) {
 
 	if len(entry.suggestions) != 0 {
 		t.Fatalf("result older than the current text landed: %#v", entry.suggestions)
+	}
+}
+
+func TestPathAutocompleteEntryNewDirectoryNotice(t *testing.T) {
+	test.NewTempApp(t)
+	fetcher := func(context.Context, string) ([]string, error) {
+		return []string{"/data/alpine"}, qbt.ErrDirectoryNotExist
+	}
+	var status string
+	entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
+	defer entry.Close()
+
+	entry.SetText("/data/al")
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/al")
+
+	if status != newDirectoryNotice {
+		t.Fatalf("status %q, want the new directory notice", status)
+	}
+	if len(entry.suggestions) != 1 || entry.suggestions[0] != "/data/alpine" {
+		t.Fatalf("suggestions %#v, want the partial match kept", entry.suggestions)
+	}
+
+	// Picking an existing directory starts no new lookup, so the notice has
+	// to go with the old text.
+	entry.acceptSuggestion(0)
+	if status != "" {
+		t.Fatalf("status %q after accepting a suggestion, want it cleared", status)
 	}
 }
 
