@@ -293,6 +293,12 @@ func TestSearchWindowCellContents(t *testing.T) {
 	}
 }
 
+func TestSingleLine(t *testing.T) {
+	if got := singleLine("a\nb\r\tc\u2028d é"); got != "a b  c d é" {
+		t.Fatalf("singleLine = %q", got)
+	}
+}
+
 func TestSearchWindowFileTree(t *testing.T) {
 	provider := &fakeSearchProvider{
 		pages: map[string]search.Page{"": {Results: resultsNamed("a", "b")}},

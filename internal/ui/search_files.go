@@ -81,7 +81,7 @@ func (t *searchFileTree) updateNode(uid string, _ bool, object fyne.CanvasObject
 	objects := object.(*fyne.Container).Objects
 	name, icon, size := objects[0].(*widget.Label), objects[1].(*widget.Icon), objects[2].(*widget.Label)
 
-	name.SetText(node.entry.Name)
+	name.SetText(singleLine(node.entry.Name))
 	switch {
 	case node.note:
 		icon.SetResource(theme.InfoIcon())

@@ -7,6 +7,7 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -435,7 +436,7 @@ func (w *searchWindow) cellText(row int, column int) string {
 	result := w.results[row]
 	switch searchColumns[column].key {
 	case search.SortName:
-		return result.Name
+		return singleLine(result.Name)
 	case search.SortSize:
 		return appcore.HumanBytes(result.Size)
 	case search.SortFiles:
@@ -456,6 +457,18 @@ func (w *searchWindow) headerText(column searchColumn) string {
 	}
 
 	return column.label + sortAscendingMarker
+}
+
+// singleLine keeps a name from a stranger's torrent on one row: line breaks
+// and other control characters become spaces.
+func singleLine(text string) string {
+	return strings.Map(func(r rune) rune {
+		if unicode.IsControl(r) || r == '\u2028' || r == '\u2029' {
+			return ' '
+		}
+
+		return r
+	}, text)
 }
 
 // searchCell is a results cell: text, or the Add button in the first column.
