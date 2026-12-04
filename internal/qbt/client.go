@@ -571,20 +571,26 @@ var ErrDirectoryNotExist = errors.New("directory does not exist")
 
 // DirectorySuggestions lists the server directories matching the typed path.
 // When the path itself is not a directory there, it returns the matches along
-// with ErrDirectoryNotExist.
+// with ErrDirectoryNotExist. A relative path gets neither: the server lists
+// absolute ones only.
 func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]string, error) {
 	path = strings.TrimSpace(path)
-	parent, prefix := splitRemotePath(path)
-	if parent == "" {
+	// A relative save path is still valid (qBittorrent resolves it), so don't
+	// ask and then report the refusal as a failure.
+	root := remoteRoot(path)
+	if root == "" {
 		return nil, nil
 	}
+	parent, prefix := splitRemotePath(path)
 
 	raw, err := c.subdirectories(ctx, parent)
 	if err != nil {
 		// A 404 also answers an unknown endpoint (qBittorrent before 5.0), so
 		// trust it only if the server can list the filesystem root.
-		if isNotFound(err) && c.canListRoot(ctx, path) {
-			return nil, ErrDirectoryNotExist
+		if isNotFound(err) {
+			if _, rootErr := c.subdirectories(ctx, root); rootErr == nil {
+				return nil, ErrDirectoryNotExist
+			}
 		}
 		return nil, err
 	}
@@ -604,8 +610,14 @@ func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]strin
 	// The listing leaves out hidden directories and the server may ignore
 	// case, so ask for the path itself before calling it missing.
 	if !listed {
-		if _, err := c.subdirectories(ctx, path); isNotFound(err) {
+		_, err := c.subdirectories(ctx, path)
+		if isNotFound(err) {
 			return out, ErrDirectoryNotExist
+		}
+		// No answer is no proof that it is missing: keep the matches. A newer
+		// keystroke cancels the request, which is not worth a log line.
+		if err != nil && !errors.Is(err, context.Canceled) && c.logger != nil {
+			c.logger.Info("check typed remote path", "path", path, "error", err)
 		}
 	}
 
@@ -625,21 +637,18 @@ func (c *Client) subdirectories(ctx context.Context, dir string) ([]string, erro
 	return out, nil
 }
 
-// canListRoot reports whether the server lists the filesystem root of path: "/"
-// or a Windows drive such as `C:\`.
-func (c *Client) canListRoot(ctx context.Context, path string) bool {
-	var root string
+// remoteRoot returns a filesystem root to probe for an absolute server path: a
+// Windows drive such as `C:\`, or "/" (also for UNC and drive-less Windows
+// paths). It returns "" for a relative path.
+func remoteRoot(path string) string {
 	switch {
-	case strings.HasPrefix(path, "/"):
-		root = "/"
+	case strings.HasPrefix(path, "/"), strings.HasPrefix(path, `\`):
+		return "/"
 	case len(path) >= 3 && path[1] == ':' && strings.ContainsRune(`/\`, rune(path[2])):
-		root = path[:3]
+		return path[:3]
 	default:
-		return false
+		return ""
 	}
-	_, err := c.subdirectories(ctx, root)
-
-	return err == nil
 }
 
 func splitRemotePath(path string) (string, string) {

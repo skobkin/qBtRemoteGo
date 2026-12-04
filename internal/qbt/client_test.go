@@ -929,6 +929,7 @@ func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 		"/":              `["/data"]`,
 		"/data":          `["/data/alpha","/data/alpine"]`,
 		"/data/alpha":    `[]`,
+		"/data/ALPINE":   `[]`, // as a server that ignores case answers
 		"/data/.hidden":  `[]`,
 		`D:\`:            `[]`,
 		"/broken-parent": "",
@@ -950,6 +951,13 @@ func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 		{name: "new directory with trailing slash", path: "/data/new/", wantMissing: true},
 		{name: "new nested directory", path: "/data/new/sub", wantMissing: true},
 		{name: "new directory on a Windows drive", path: `D:\new\sub`, wantMissing: true},
+		{name: "new directory on a UNC share", path: `\\nas\share\new\sub`, wantMissing: true},
+		{name: "new drive-less Windows directory", path: `\data\new\sub`, wantMissing: true},
+		{name: "case differs and the server minds", path: "/data/Alpha", wantItems: 1, wantMissing: true},
+		{name: "case differs and the server ignores it", path: "/data/ALPINE", wantItems: 1},
+		{name: "relative path", path: "movies/new"},
+		{name: "home shorthand", path: "~/downloads"},
+		{name: "failed existence check", path: "/broken-parent"},
 		{name: "server without the endpoint", path: "/data/new/sub", unsupported: true, wantErr: true},
 		{name: "server failure", path: "/broken-parent/sub", wantErr: true},
 	}
