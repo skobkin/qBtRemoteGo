@@ -1,6 +1,7 @@
 package ui
 
 import (
+	"strings"
 	"testing"
 
 	"fyne.io/fyne/v2"
@@ -179,6 +180,45 @@ func TestDisclosureSectionTogglesDetail(t *testing.T) {
 	}
 	if len(toggles) != 2 || !toggles[0] || toggles[1] {
 		t.Fatalf("toggle callbacks %v, want [true false]", toggles)
+	}
+}
+
+// Status messages used to appear above the buttons as an unwrapped label,
+// growing the window's minimum size: a long error pushed Add past the right
+// edge, and any message pushed it below a window that did not resize in time.
+func TestAddDialogStatusDoesNotMoveButtons(t *testing.T) {
+	tests := []struct {
+		name    string
+		message string
+	}{
+		{"progress", "Submitting torrent..."},
+		{"long error", `Add torrent failed: request torrents/add: Post "http://qbittorrent.example.invalid:8080/api/v2/torrents/add": context deadline exceeded (Client.Timeout exceeded while awaiting headers)`},
+		{"unbroken text", "Path suggestions unavailable: " + strings.Repeat("/very-long-directory", 40)},
+		{"many lines", strings.Repeat("something went wrong\n", 20)},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			app := newTorrentTableTestApp(t)
+			d := app.openAddWindowWith(nil, addWindowOptions{})
+			t.Cleanup(d.win.Close)
+
+			position := func() fyne.Position {
+				return fyne.CurrentApp().Driver().AbsolutePositionForObject(d.submit)
+			}
+			minSize, size, pos := d.win.Content().MinSize(), d.win.Canvas().Size(), position()
+
+			d.setStatus(tt.message)
+
+			if got := d.win.Content().MinSize(); got != minSize {
+				t.Errorf("content min size %v, want it unchanged at %v", got, minSize)
+			}
+			if got := d.win.Canvas().Size(); got != size {
+				t.Errorf("window size %v, want it unchanged at %v", got, size)
+			}
+			if got := position(); got != pos {
+				t.Errorf("Add button moved to %v from %v", got, pos)
+			}
+		})
 	}
 }
 

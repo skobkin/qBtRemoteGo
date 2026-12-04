@@ -872,7 +872,7 @@ func equalStrings(got []string, want []string) bool {
 func TestConnectionTestStatusScrollKeepsMinHeight(t *testing.T) {
 	test.NewApp()
 
-	status, statusScroll := newConnectionTestStatus()
+	status, statusScroll := newPinnedStatus()
 
 	idle := statusScroll.MinSize().Height
 

@@ -32,6 +32,7 @@ type addTorrentDialog struct {
 	advanced      *disclosureSection
 	bodyScroll    *container.Scroll
 	form          *fyne.Container
+	setStatus     func(message string)
 
 	// categoryPaths maps category names to their server save paths.
 	categoryPaths map[string]string

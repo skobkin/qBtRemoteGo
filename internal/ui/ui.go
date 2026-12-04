@@ -449,7 +449,7 @@ func (a *application) openSettingsWindow() {
 	hostOverrideEntry := widget.NewEntry()
 	hostOverrideEntry.SetPlaceHolder("internal.example, 192.168.0.5, [::1] — :port optional")
 	hostOverrideEntry.SetText(cfg.Connection.HostOverride)
-	testStatus, testStatusScroll := newConnectionTestStatus()
+	testStatus, testStatusScroll := newPinnedStatus()
 	credentialSummary := widget.NewLabel(connectionCredentialStorageText(cfg.Connection, credStatus, session, retryActive))
 	credentialWarning := widget.NewLabel(connectionCredentialWarningText(cfg.Connection, credStatus, session, retryActive))
 	credentialWarning.Wrapping = fyne.TextWrapWord
@@ -1069,15 +1069,10 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		a.logger.Info("preload categories/tags", "error", preloadErr)
 	}
 
-	status := widget.NewLabel("")
-	status.Hide()
+	status, statusScroll := newPinnedStatus()
 	setStatus := func(message string) {
 		status.SetText(message)
-		if strings.TrimSpace(message) == "" {
-			status.Hide()
-			return
-		}
-		status.Show()
+		statusScroll.ScrollToTop()
 	}
 
 	sourceSelect := widget.NewRadioGroup([]string{addSourceTorrentFile, addSourceMagnet}, nil)
@@ -1240,7 +1235,7 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 
 	submit.Importance = widget.HighImportance
 	cancel := widget.NewButton("Cancel", closeWindow)
-	buttons := container.NewHBox(layout.NewSpacer(), cancel, submit)
+	buttons := container.NewHBox(cancel, submit)
 
 	// The Add button stays disabled until the active source has content.
 	syncSubmit = func() {
@@ -1269,7 +1264,10 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		trySubmit()
 	})
 
-	footer := container.NewVBox(status, buttons)
+	// The status shares the buttons' row and has a fixed size, so a message
+	// never resizes the window or moves the buttons.
+	bottomButtons := container.NewVBox(layout.NewSpacer(), buttons)
+	footer := container.NewBorder(nil, nil, nil, bottomButtons, statusScroll)
 	bodyScroll := container.NewVScroll(formContent)
 	body := container.New(&cappedHeightLayout{maxHeight: addDialogMaxBodyHeight}, bodyScroll)
 	content := container.NewBorder(nil, footer, nil, nil, body)
@@ -1320,6 +1318,7 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		advanced:        advancedSection,
 		bodyScroll:      bodyScroll,
 		form:            formContent,
+		setStatus:       setStatus,
 		categoryPaths:   categoryPaths,
 		initialSavePath: data.SavePath,
 	}
@@ -1412,11 +1411,11 @@ func newAdvancedAccordion(detail fyne.CanvasObject, open bool) (*widget.Accordio
 	return widget.NewAccordion(item), item
 }
 
-// newConnectionTestStatus builds the connection test status label inside a
-// scroller that always shows two wrapped rows. The pinned viewport height
-// keeps a long error from resizing the window, while the label still wraps
-// and scrolls instead of truncating.
-func newConnectionTestStatus() (*widget.Label, *container.Scroll) {
+// newPinnedStatus builds a status label inside a scroller that always shows
+// two wrapped rows. The pinned viewport height keeps a long error from
+// resizing the window, while the label still wraps and scrolls instead of
+// truncating.
+func newPinnedStatus() (*widget.Label, *container.Scroll) {
 	status := widget.NewLabel("")
 	status.Wrapping = fyne.TextWrapWord
 	// The empty label measures one row, so measure a two-row text instead.
