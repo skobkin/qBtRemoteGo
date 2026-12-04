@@ -205,11 +205,117 @@ func TestPathAutocompleteEntryNewDirectoryNotice(t *testing.T) {
 		t.Fatalf("suggestions %#v, want the partial match kept", entry.suggestions)
 	}
 
-	// Picking an existing directory starts no new lookup, so the notice has
-	// to go with the old text.
+	// The notice goes with the replaced text.
 	entry.acceptSuggestion(0)
 	if status != "" {
 		t.Fatalf("status %q after accepting a suggestion, want it cleared", status)
+	}
+}
+
+// An accepted suggestion starts no change event, yet a recent path may be gone
+// from the server: it is looked up for its status, without reopening the popup.
+func TestPathAutocompleteEntryStatusAfterAccept(t *testing.T) {
+	test.NewTempApp(t)
+	fetcher := func(_ context.Context, query string) ([]string, error) {
+		if query == "/data/gone" {
+			return nil, qbt.ErrDirectoryNotExist
+		}
+		return []string{"/data/alpha"}, nil
+	}
+	var status string
+	entry := newPathAutocompleteEntryWithDelay([]string{"/data/gone"}, time.Hour, fetcher, func(m string) { status = m })
+	defer entry.Close()
+
+	win := test.NewWindow(entry)
+	defer win.Close()
+	win.Resize(fyne.NewSize(420, 300))
+	entry.Resize(fyne.NewSize(320, entry.MinSize().Height))
+	entry.Move(fyne.NewPos(20, 20))
+	entry.FocusGained()
+
+	entry.SetText("/data/")
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/")
+
+	entry.acceptSuggestion(1)
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/gone")
+	if status != newDirectoryNotice {
+		t.Fatalf("status %q after accepting a missing recent path, want the notice", status)
+	}
+	if entry.popupVisible() {
+		t.Fatal("the lookup after accepting must not reopen the popup")
+	}
+
+	// Accepting the text already there replaces nothing, so the status stays.
+	generation := entry.currentGeneration()
+	entry.acceptSuggestion(1)
+	if status != newDirectoryNotice || entry.currentGeneration() != generation {
+		t.Fatalf("status %q, generation %d after accepting the same text, want both unchanged", status, entry.currentGeneration())
+	}
+
+	entry.acceptSuggestion(0)
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/alpha")
+	if status != "" {
+		t.Fatalf("status %q for an existing directory, want none", status)
+	}
+	if entry.popupVisible() {
+		t.Fatal("matches found after accepting must not reopen the popup")
+	}
+}
+
+func TestPathAutocompleteEntryCancelLookup(t *testing.T) {
+	test.NewTempApp(t)
+	fetcher := func(context.Context, string) ([]string, error) {
+		return nil, qbt.ErrDirectoryNotExist
+	}
+	var status string
+	entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
+	defer entry.Close()
+
+	entry.SetText("/data/new")
+	generation := entry.currentGeneration()
+	entry.cancelLookup()
+	status = "Add torrent failed: boom"
+	entry.runRemoteFetch(generation, "/data/new")
+	if status != "Add torrent failed: boom" {
+		t.Fatalf("status %q, want the cancelled lookup to leave it alone", status)
+	}
+
+	entry.SetText("/data/newer")
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/newer")
+	if status != newDirectoryNotice {
+		t.Fatalf("status %q, want lookups to work again after cancelling", status)
+	}
+}
+
+// A missing directory with nothing to list must not disturb the popup of recent
+// paths: neither its highlight nor the fact that it was dismissed.
+func TestPathAutocompleteEntryMissingDirectoryKeepsPopup(t *testing.T) {
+	test.NewTempApp(t)
+	fetcher := func(context.Context, string) ([]string, error) {
+		return nil, qbt.ErrDirectoryNotExist
+	}
+	entry := newPathAutocompleteEntryWithDelay([]string{"/data/new/a", "/data/new/b"}, time.Hour, fetcher, nil)
+	defer entry.Close()
+
+	win := test.NewWindow(entry)
+	defer win.Close()
+	win.Resize(fyne.NewSize(420, 300))
+	entry.Resize(fyne.NewSize(320, entry.MinSize().Height))
+	entry.Move(fyne.NewPos(20, 20))
+	entry.FocusGained()
+
+	entry.SetText("/data/new/")
+	entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+	entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/new/")
+	if !entry.popupVisible() || entry.selectedIndex() != 1 {
+		t.Fatalf("popup visible %v, selected %d, want the second row still highlighted", entry.popupVisible(), entry.selectedIndex())
+	}
+
+	entry.TypedKey(&fyne.KeyEvent{Name: fyne.KeyEscape})
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/new/")
+	if entry.popupVisible() {
+		t.Fatal("a dismissed popup reopened")
 	}
 }
 

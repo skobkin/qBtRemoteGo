@@ -65,6 +65,8 @@ type pathAutocompleteEntry struct {
 	requestCancel context.CancelFunc
 	debounce      *time.Timer
 	closed        bool
+	// quiet marks the scheduled lookup as being for the status only.
+	quiet bool
 }
 
 func newPathAutocompleteEntry(recentPaths []string, fetcher autocompleteFetcher, status func(string)) *pathAutocompleteEntry {
@@ -187,13 +189,19 @@ func (e *pathAutocompleteEntry) handleChanged(value string) {
 
 	local := e.localSuggestions(value)
 	e.setSuggestions(local)
-	e.scheduleRemoteFetch(value)
+	e.scheduleRemoteFetch(value, false)
 }
 
-func (e *pathAutocompleteEntry) scheduleRemoteFetch(query string) {
+// cancelLookup drops the pending or in-flight lookup, so that its outcome can't
+// replace a newer status. The next text change starts another.
+func (e *pathAutocompleteEntry) cancelLookup() {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	e.cancelLookupLocked()
+}
+
+func (e *pathAutocompleteEntry) cancelLookupLocked() {
 	e.generation++
-	generation := e.generation
 	if e.debounce != nil {
 		e.debounce.Stop()
 		e.debounce = nil
@@ -203,6 +211,16 @@ func (e *pathAutocompleteEntry) scheduleRemoteFetch(query string) {
 		e.requestCancel = nil
 		e.requestGen = 0
 	}
+}
+
+// scheduleRemoteFetch looks query up after the debounce delay, in place of any
+// earlier lookup. A quiet one reports the status and leaves the suggestions and
+// the popup alone.
+func (e *pathAutocompleteEntry) scheduleRemoteFetch(query string, quiet bool) {
+	e.mu.Lock()
+	e.cancelLookupLocked()
+	generation := e.generation
+	e.quiet = quiet
 
 	closed := e.closed
 	shouldFetch := e.fetcher != nil && strings.TrimSpace(query) != ""
@@ -230,6 +248,7 @@ func (e *pathAutocompleteEntry) runRemoteFetch(generation uint64, query string) 
 	e.requestCancel = cancel
 	e.requestGen = generation
 	e.debounce = nil
+	quiet := e.quiet
 	e.mu.Unlock()
 
 	remote, err := e.fetcher(ctx, query)
@@ -268,6 +287,11 @@ func (e *pathAutocompleteEntry) runRemoteFetch(generation uint64, query string) 
 			} else {
 				e.status("")
 			}
+		}
+		// A missing directory with nothing to list brings no news for the popup:
+		// keep its highlight, or keep it dismissed.
+		if quiet || (missing && len(remote) == 0) {
+			return
 		}
 		e.setSuggestions(mergeAutocompleteSuggestions(query, remote, e.recentPaths))
 	})
@@ -569,12 +593,15 @@ func (e *pathAutocompleteEntry) acceptSuggestion(index int) {
 	if e.applySuggestion != nil {
 		value = e.applySuggestion(e.Text, value)
 	}
+	replaced := value != e.Text
 	e.suppressChange = true
 	e.SetText(value)
 	e.suppressChange = false
-	// No lookup follows, so drop a status about the replaced text.
-	if e.status != nil {
+	// A status about replaced text is stale. A recent path may not exist on the
+	// server either, so look the new text up for its status.
+	if replaced && e.status != nil {
 		e.status("")
+		e.scheduleRemoteFetch(value, true)
 	}
 	e.CursorRow = 0
 	e.CursorColumn = utf8.RuneCountInString(value)

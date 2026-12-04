@@ -1101,10 +1101,31 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	magnetEntry.SetText(data.MagnetText)
 	sourceContainer := container.NewStack()
 
+	managementSelect := widget.NewSelect([]string{"Manual", "Auto"}, nil)
+	managementSelect.SetSelected(data.ManagementMode)
+	// Automatic management ignores the typed save path, so qBittorrent won't
+	// create it: hold the new directory notice back in that mode.
+	pathMissing := false
+	setPathStatus := func(message string) {
+		pathMissing = message == newDirectoryNotice
+		if pathMissing && managementSelect.Selected == "Auto" {
+			message = ""
+		}
+		setStatus(message)
+	}
+	managementSelect.OnChanged = func(mode string) {
+		switch {
+		case mode == "Auto" && status.Text == newDirectoryNotice:
+			setStatus("")
+		case mode == "Manual" && pathMissing && status.Text == "":
+			setStatus(newDirectoryNotice)
+		}
+	}
+
 	savePathEntry := newPathAutocompleteEntry(
 		cfg.UI.RecentSavePaths,
 		a.controller.SuggestDirectories,
-		setStatus,
+		setPathStatus,
 	)
 	savePathEntry.SetText(data.SavePath)
 	categoryNames := make([]string, 0, len(categories))
@@ -1116,8 +1137,6 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	categoryEntry := widget.NewSelectEntry(categoryNames)
 	tagsEntry := newTagAutocompleteEntry(tags)
 	tagsEntry.SetPlaceHolder("Comma-separated")
-	managementSelect := widget.NewSelect([]string{"Manual", "Auto"}, nil)
-	managementSelect.SetSelected(data.ManagementMode)
 	stopSelect := widget.NewSelect([]string{"None", "Metadata received", "Files checked"}, nil)
 	stopSelect.SetSelected(data.StopCondition)
 	contentLayoutSelect := widget.NewSelect([]string{"Original", "Create subfolder", "Don't create subfolder"}, nil)
@@ -1216,6 +1235,8 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		data.DownloadLimitText = downloadLimitEntry.Text
 		data.UploadLimitText = uploadLimitEntry.Text
 
+		// A lookup still under way would replace the outcome of the submission.
+		savePathEntry.cancelLookup()
 		setStatus("Submitting torrent...")
 		submit.Disable()
 		go func() {
@@ -1305,22 +1326,24 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		browseButton.OnTapped()
 	}
 	dlg := &addTorrentDialog{
-		win:             win,
-		sourceSelect:    sourceSelect,
-		magnetEntry:     magnetEntry,
-		fileEntry:       fileEntry,
-		savePathEntry:   savePathEntry,
-		categoryEntry:   categoryEntry,
-		tagsEntry:       tagsEntry,
-		submit:          submit,
-		cancel:          cancel,
-		buttons:         buttons,
-		advanced:        advancedSection,
-		bodyScroll:      bodyScroll,
-		form:            formContent,
-		setStatus:       setStatus,
-		categoryPaths:   categoryPaths,
-		initialSavePath: data.SavePath,
+		win:              win,
+		sourceSelect:     sourceSelect,
+		magnetEntry:      magnetEntry,
+		fileEntry:        fileEntry,
+		savePathEntry:    savePathEntry,
+		categoryEntry:    categoryEntry,
+		tagsEntry:        tagsEntry,
+		managementSelect: managementSelect,
+		submit:           submit,
+		cancel:           cancel,
+		buttons:          buttons,
+		advanced:         advancedSection,
+		bodyScroll:       bodyScroll,
+		form:             formContent,
+		status:           status,
+		setStatus:        setStatus,
+		categoryPaths:    categoryPaths,
+		initialSavePath:  data.SavePath,
 	}
 	categoryEntry.OnChanged = dlg.onCategoryChanged
 

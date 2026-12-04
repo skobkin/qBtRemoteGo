@@ -8,8 +8,10 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
+	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/test"
+	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
 	"github.com/skobkin/qbtremotego/internal/qbt"
@@ -210,10 +212,22 @@ func TestAddDialogStatusDoesNotMoveButtons(t *testing.T) {
 			position := func() fyne.Position {
 				return fyne.CurrentApp().Driver().AbsolutePositionForObject(d.submit)
 			}
+			// The test canvas never re-lays out by itself: grow the window to the
+			// content's minimum size and lay it out, as a real one does.
+			relayout := func() {
+				padding := fyne.NewSquareSize(theme.Padding() * 2)
+				d.win.Resize(d.win.Canvas().Size().Max(d.win.Content().MinSize().Add(padding)))
+				d.win.Content().Refresh()
+			}
+			relayout()
 			minSize, size, pos := d.win.Content().MinSize(), d.win.Canvas().Size(), position()
 
 			d.setStatus(tt.message)
+			relayout()
 
+			if d.status.Text != tt.message {
+				t.Errorf("shown status %q, want %q", d.status.Text, tt.message)
+			}
 			if got := d.win.Content().MinSize(); got != minSize {
 				t.Errorf("content min size %v, want it unchanged at %v", got, minSize)
 			}
@@ -263,28 +277,32 @@ func TestPathDialogsReportNewDirectoryInPlace(t *testing.T) {
 	}
 	dialogs := []struct {
 		name string
-		open func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry)
+		open func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry, *widget.Label)
 	}{
-		{"add torrent", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry) {
+		{"add torrent", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry, *widget.Label) {
 			d := newTorrentTableTestApp(t).openAddWindowWith(nil, addWindowOptions{})
 			t.Cleanup(d.win.Close)
-			return d.win.Content(), d.savePathEntry
+			return d.win.Content(), d.savePathEntry, d.status
 		}},
-		{"set location", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry) {
+		{"set location", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry, *widget.Label) {
 			test.NewTempApp(t)
 			content, entry := newSetLocationContent(nil, nil)
 			t.Cleanup(entry.Close)
-			return content, entry
+			scroll := content.(*fyne.Container).Objects[1].(*container.Scroll)
+			return content, entry, scroll.Content.(*widget.Label)
 		}},
 	}
 	for _, dlg := range dialogs {
 		for _, tt := range lookups {
 			t.Run(dlg.name+"/"+tt.name, func(t *testing.T) {
-				content, entry := dlg.open(t)
+				content, entry, status := dlg.open(t)
 				minSize := content.MinSize()
 
 				if got := answerPathLookup(entry, tt.lookupErr); got != tt.want {
 					t.Errorf("status %q, want %q", got, tt.want)
+				}
+				if status.Text != tt.want {
+					t.Errorf("shown status %q, want %q", status.Text, tt.want)
 				}
 				if got := content.MinSize(); got != minSize {
 					t.Errorf("content min size %v, want it unchanged at %v", got, minSize)
@@ -292,6 +310,36 @@ func TestPathDialogsReportNewDirectoryInPlace(t *testing.T) {
 			})
 		}
 	}
+}
+
+// Automatic management ignores the typed save path, so the dialog must not
+// promise there that qBittorrent will create it.
+func TestAddDialogNewDirectoryNoticeFollowsManagementMode(t *testing.T) {
+	d := newTorrentTableTestApp(t).openAddWindowWith(nil, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	check := func(step string, want string) {
+		t.Helper()
+		if d.status.Text != want {
+			t.Fatalf("%s: shown status %q, want %q", step, d.status.Text, want)
+		}
+	}
+
+	answerPathLookup(d.savePathEntry, qbt.ErrDirectoryNotExist)
+	check("manual lookup", newDirectoryNotice)
+
+	d.managementSelect.SetSelected("Auto")
+	check("switched to auto", "")
+
+	d.managementSelect.SetSelected("Manual")
+	check("switched back to manual", newDirectoryNotice)
+
+	d.managementSelect.SetSelected("Auto")
+	answerPathLookup(d.savePathEntry, qbt.ErrDirectoryNotExist)
+	check("auto lookup", "")
+
+	d.setStatus("Add torrent failed: boom")
+	d.managementSelect.SetSelected("Manual")
+	check("switched with another message up", "Add torrent failed: boom")
 }
 
 // Collapsing Advanced while scrolled down used to leave the scroll offset

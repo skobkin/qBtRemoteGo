@@ -19,20 +19,22 @@ const (
 // addTorrentDialog holds the Add dialog widgets that other code (and tests)
 // needs after the window is built.
 type addTorrentDialog struct {
-	win           fyne.Window
-	sourceSelect  *widget.RadioGroup
-	magnetEntry   *submitEntry
-	fileEntry     *submitEntry
-	savePathEntry *pathAutocompleteEntry
-	categoryEntry *widget.SelectEntry
-	tagsEntry     *pathAutocompleteEntry
-	submit        *widget.Button
-	cancel        *widget.Button
-	buttons       *fyne.Container
-	advanced      *disclosureSection
-	bodyScroll    *container.Scroll
-	form          *fyne.Container
-	setStatus     func(message string)
+	win              fyne.Window
+	sourceSelect     *widget.RadioGroup
+	magnetEntry      *submitEntry
+	fileEntry        *submitEntry
+	savePathEntry    *pathAutocompleteEntry
+	categoryEntry    *widget.SelectEntry
+	tagsEntry        *pathAutocompleteEntry
+	managementSelect *widget.Select
+	submit           *widget.Button
+	cancel           *widget.Button
+	buttons          *fyne.Container
+	advanced         *disclosureSection
+	bodyScroll       *container.Scroll
+	form             *fyne.Container
+	status           *widget.Label
+	setStatus        func(message string)
 
 	// categoryPaths maps category names to their server save paths.
 	categoryPaths map[string]string
@@ -110,8 +112,10 @@ func (e *submitEntry) TypedKey(event *fyne.KeyEvent) {
 const (
 	// addDialogMinWidth is the narrowest the Add dialog opens.
 	addDialogMinWidth = float32(720)
-	// addDialogMaxBodyHeight caps the form area; taller forms scroll.
-	addDialogMaxBodyHeight = float32(640)
+	// addDialogMaxBodyHeight caps the form area; taller forms scroll. It leaves
+	// room below for the two-row status, so the whole window still fits small
+	// screens.
+	addDialogMaxBodyHeight = float32(620)
 )
 
 // addTorrentWindowSize sizes the Add dialog to fit its content (the capped
