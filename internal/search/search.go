@@ -63,6 +63,24 @@ type Capabilities struct {
 	SortFields []SortField
 	// DefaultSort is the key of the field results are sorted by initially.
 	DefaultSort string
+	// MinQueryWord is the shortest query word, in characters, the provider
+	// searches for; shorter ones are ignored. 0 means every word counts.
+	MinQueryWord int
+}
+
+// IgnoredWords returns the words of a query the provider leaves out of the
+// search; searchable reports that at least one word remains.
+func (c Capabilities) IgnoredWords(text string) (ignored []string, searchable bool) {
+	for _, word := range strings.Fields(text) {
+		if utf8.RuneCountInString(word) < c.MinQueryWord {
+			ignored = append(ignored, word)
+
+			continue
+		}
+		searchable = true
+	}
+
+	return ignored, searchable
 }
 
 // Field returns the sort field with the given key.

@@ -1,6 +1,9 @@
 package search
 
-import "testing"
+import (
+	"slices"
+	"testing"
+)
 
 func TestSortFieldUsableWith(t *testing.T) {
 	tests := []struct {
@@ -20,6 +23,29 @@ func TestSortFieldUsableWith(t *testing.T) {
 			field := SortField{Key: "name", MinQueryWord: tc.minWord}
 			if got := field.UsableWith(tc.query); got != tc.want {
 				t.Fatalf("UsableWith(%q) = %v, want %v", tc.query, got, tc.want)
+			}
+		})
+	}
+}
+
+func TestCapabilitiesIgnoredWords(t *testing.T) {
+	tests := []struct {
+		name       string
+		minWord    int
+		query      string
+		ignored    []string
+		searchable bool
+	}{
+		{name: "empty query", minWord: 3},
+		{name: "every word counts", query: "a bb", searchable: true},
+		{name: "only short words", minWord: 3, query: "4K яя", ignored: []string{"4K", "яя"}},
+		{name: "mixed", minWord: 3, query: "ubuntu 24", ignored: []string{"24"}, searchable: true},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			ignored, searchable := Capabilities{MinQueryWord: tc.minWord}.IgnoredWords(tc.query)
+			if !slices.Equal(ignored, tc.ignored) || searchable != tc.searchable {
+				t.Fatalf("IgnoredWords(%q) = %q, %v", tc.query, ignored, searchable)
 			}
 		})
 	}

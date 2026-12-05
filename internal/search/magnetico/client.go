@@ -17,6 +17,8 @@ import (
 	"strconv"
 	"strings"
 	"time"
+	"unicode"
+	"unicode/utf8"
 
 	"github.com/skobkin/qbtremotego/internal/search"
 	"github.com/skobkin/qbtremotego/internal/secretscrub"
@@ -28,14 +30,21 @@ const (
 	// ProviderName is the human-readable provider name.
 	ProviderName = "magnetico-web"
 
-	// DefaultTimeout bounds each API request.
+	// DefaultTimeout bounds each API request but a search.
 	DefaultTimeout = 15 * time.Second
+	// searchTimeout bounds a search. The server gives one 60 s and 10 s more
+	// to write the answer, so its reply arrives before this expires.
+	searchTimeout = 75 * time.Second
 
-	apiPath        = "/api/v2"
-	maxPageSize    = 100
-	dirPageSize    = 1000
-	maxDirEntries  = 5000
-	minNameWord    = 3
+	apiPath       = "/api/v2"
+	maxPageSize   = 100
+	dirPageSize   = 1000
+	maxDirEntries = 5000
+	// The server ignores shorter words, and refuses a query with more of the
+	// others, or more bytes.
+	minQueryWord   = 3
+	maxQueryWords  = 8
+	maxQueryBytes  = 512
 	maxBodyBytes   = 16 << 20
 	maxErrorBytes  = 4 << 10
 	maxRedirectHop = 10
@@ -46,18 +55,20 @@ type Config struct {
 	// BaseURL is the instance URL, with or without the /api/v2 suffix.
 	BaseURL string
 	Token   string
-	// Timeout bounds each request; 0 means DefaultTimeout.
+	// Timeout bounds each request; 0 means DefaultTimeout, and longer for a
+	// search.
 	Timeout time.Duration
 }
 
 // Client talks to the JSON API of one magnetico-web instance.
 type Client struct {
-	baseURL    *url.URL
-	token      string
-	timeout    time.Duration
-	httpClient *http.Client
-	logger     *slog.Logger
-	scrubber   func() *secretscrub.Scrubber
+	baseURL       *url.URL
+	token         string
+	timeout       time.Duration
+	searchTimeout time.Duration
+	httpClient    *http.Client
+	logger        *slog.Logger
+	scrubber      func() *secretscrub.Scrubber
 }
 
 // Option adjusts a Client. Options are separate from Config, which callers
@@ -132,15 +143,16 @@ func NewClient(cfg Config, logger *slog.Logger, opts ...Option) (*Client, error)
 	if err := ValidateToken(cfg.Token); err != nil {
 		return nil, err
 	}
-	timeout := cfg.Timeout
-	if timeout <= 0 {
-		timeout = DefaultTimeout
+	timeout, forSearch := cfg.Timeout, cfg.Timeout
+	if cfg.Timeout <= 0 {
+		timeout, forSearch = DefaultTimeout, searchTimeout
 	}
 
 	client := &Client{
-		baseURL: base,
-		token:   strings.TrimSpace(cfg.Token),
-		timeout: timeout,
+		baseURL:       base,
+		token:         strings.TrimSpace(cfg.Token),
+		timeout:       timeout,
+		searchTimeout: forSearch,
 		httpClient: &http.Client{
 			CheckRedirect: sameOriginRedirect,
 		},
@@ -179,11 +191,12 @@ func (c *Client) Capabilities() search.Capabilities { return Capabilities() }
 func Capabilities() search.Capabilities {
 	return search.Capabilities{
 		SortFields: []search.SortField{
-			{Key: search.SortName, Label: "Name", MinQueryWord: minNameWord},
+			{Key: search.SortName, Label: "Name", MinQueryWord: minQueryWord},
 			{Key: search.SortSize, Label: "Size", DefaultDescending: true},
 			{Key: search.SortDiscovered, Label: "Discovered", DefaultDescending: true},
 		},
-		DefaultSort: search.SortDiscovered,
+		DefaultSort:  search.SortDiscovered,
+		MinQueryWord: minQueryWord,
 	}
 }
 
@@ -199,7 +212,8 @@ type torrent struct {
 // Search implements search.Provider.
 func (c *Client) Search(ctx context.Context, query search.Query) (search.Page, error) {
 	params := url.Values{}
-	if text := strings.TrimSpace(query.Text); text != "" {
+	text := strings.TrimSpace(query.Text)
+	if text != "" {
 		params.Set("q", text)
 	}
 	if query.Sort != "" {
@@ -221,8 +235,8 @@ func (c *Client) Search(ctx context.Context, query search.Query) (search.Page, e
 		Items      []torrent `json:"items"`
 		NextCursor *string   `json:"next_cursor"`
 	}
-	if err := c.get(ctx, "/torrents", params, &response); err != nil {
-		return search.Page{}, err
+	if err := c.get(ctx, c.searchTimeout, "/torrents", params, &response); err != nil {
+		return search.Page{}, explainRefusal(err, text)
 	}
 
 	page := search.Page{Results: make([]search.Result, 0, len(response.Items))}
@@ -243,6 +257,30 @@ func (c *Client) Search(ctx context.Context, query search.Query) (search.Page, e
 	return page, nil
 }
 
+// explainRefusal adds the server's query limits to its refusal of a query over
+// them: its own message does not name them.
+func explainRefusal(err error, text string) error {
+	var problem *ProblemError
+	if !errors.As(err, &problem) || problem.Status != http.StatusBadRequest || !exceedsQueryLimits(text) {
+		return err
+	}
+
+	return fmt.Errorf("%w; it accepts at most %d words and %d bytes", err, maxQueryWords, maxQueryBytes)
+}
+
+// exceedsQueryLimits counts as the server does: repeats and ignored words are
+// free.
+func exceedsQueryLimits(text string) bool {
+	words := map[string]bool{}
+	for _, word := range strings.Fields(text) {
+		if utf8.RuneCountInString(word) >= minQueryWord {
+			words[strings.ToLower(word)] = true
+		}
+	}
+
+	return len(words) > maxQueryWords || len(text) > maxQueryBytes
+}
+
 // MagnetURI implements search.Provider.
 func (c *Client) MagnetURI(ctx context.Context, result search.Result) (string, error) {
 	endpoint, err := torrentEndpoint(result.ID)
@@ -252,12 +290,14 @@ func (c *Client) MagnetURI(ctx context.Context, result search.Result) (string, e
 	var response struct {
 		MagnetURI string `json:"magnet_uri"`
 	}
-	if err := c.get(ctx, endpoint, nil, &response); err != nil {
+	if err := c.get(ctx, c.timeout, endpoint, nil, &response); err != nil {
 		return "", err
 	}
 	magnet := strings.TrimSpace(response.MagnetURI)
-	// The value is handed to qBittorrent, which also downloads plain URLs.
-	if !strings.HasPrefix(strings.ToLower(magnet), "magnet:?") {
+	// The value is handed to qBittorrent, which also downloads plain URLs and
+	// takes one URL per line.
+	if !strings.HasPrefix(strings.ToLower(magnet), "magnet:?") ||
+		strings.ContainsFunc(magnet, func(r rune) bool { return unicode.IsSpace(r) || unicode.IsControl(r) }) {
 		return "", errors.New("magnetico-web returned something that is not a magnet link")
 	}
 
@@ -295,7 +335,7 @@ func (c *Client) ListDir(ctx context.Context, resultID string, dirPath string) (
 		params.Set("dir", dirPath)
 		params.Set("offset", strconv.Itoa(offset))
 		params.Set("limit", strconv.Itoa(dirPageSize))
-		if err := c.get(ctx, endpoint+"/files", params, &response); err != nil {
+		if err := c.get(ctx, c.timeout, endpoint+"/files", params, &response); err != nil {
 			return search.DirListing{}, err
 		}
 
@@ -356,8 +396,14 @@ func torrentEndpoint(id string) (string, error) {
 }
 
 // get performs an authenticated GET and decodes the JSON response into target.
-func (c *Client) get(ctx context.Context, endpoint string, params url.Values, target any) error {
-	ctx, cancel := context.WithTimeout(ctx, c.timeout)
+func (c *Client) get(
+	ctx context.Context,
+	timeout time.Duration,
+	endpoint string,
+	params url.Values,
+	target any,
+) error {
+	ctx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
 	requestURL := *c.baseURL

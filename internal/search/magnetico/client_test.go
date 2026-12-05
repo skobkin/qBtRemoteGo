@@ -259,6 +259,11 @@ func TestMagnetURI(t *testing.T) {
 	}{
 		{name: "ok", id: "42", body: `{"magnet_uri":"magnet:?xt=urn:btih:abc&dn=x"}`, want: "magnet:?xt=urn:btih:abc&dn=x"},
 		{name: "not a magnet", id: "42", body: `{"magnet_uri":"https://evil.example/x.torrent"}`, wantErr: "magnet"},
+		// qBittorrent takes one URL per line.
+		{name: "second line", id: "42", body: `{"magnet_uri":"magnet:?xt=urn:btih:abc\nhttp://evil.example/x"}`, wantErr: "magnet"},
+		{name: "CRLF", id: "42", body: `{"magnet_uri":"magnet:?xt=urn:btih:abc\r\nhttp://evil.example/x"}`, wantErr: "magnet"},
+		{name: "space", id: "42", body: `{"magnet_uri":"magnet:?xt=urn:btih:abc http://evil.example/x"}`, wantErr: "magnet"},
+		{name: "control character", id: "42", body: `{"magnet_uri":"magnet:?xt=urn:btih:abc\u0000x"}`, wantErr: "magnet"},
 		{name: "bad id", id: "4/../2", wantErr: "invalid torrent id"},
 	}
 	for _, tc := range tests {
@@ -280,6 +285,65 @@ func TestMagnetURI(t *testing.T) {
 			}
 			if err != nil || got != tc.want {
 				t.Fatalf("MagnetURI = %q, %v", got, err)
+			}
+		})
+	}
+}
+
+type roundTripFunc func(*http.Request) (*http.Response, error)
+
+func (f roundTripFunc) RoundTrip(r *http.Request) (*http.Response, error) { return f(r) }
+
+// The server gives a search 60 s and 10 s more to answer; other requests are
+// quick.
+func TestSearchOutlastsTheServerDeadline(t *testing.T) {
+	client, err := NewClient(Config{BaseURL: "https://m.example", Token: testToken}, nil)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	var left []time.Duration
+	client.httpClient.Transport = roundTripFunc(func(r *http.Request) (*http.Response, error) {
+		deadline, _ := r.Context().Deadline()
+		left = append(left, time.Until(deadline))
+
+		return nil, errors.New("stop")
+	})
+
+	_, _ = client.Search(context.Background(), search.Query{Text: "linux"})
+	_, _ = client.MagnetURI(context.Background(), search.Result{ID: "1"})
+
+	if len(left) != 2 || left[0] <= 70*time.Second || left[1] > DefaultTimeout {
+		t.Fatalf("time left per request = %v", left)
+	}
+}
+
+// The server refuses such a query without saying why.
+func TestSearchExplainsQueryLimits(t *testing.T) {
+	client := newTestClient(t, func(w http.ResponseWriter, _ *http.Request) {
+		w.WriteHeader(http.StatusBadRequest)
+		writeJSON(w, `{"title":"Invalid parameter","detail":"The search text is not valid."}`)
+	})
+	tests := []struct {
+		name     string
+		query    string
+		explains bool
+	}{
+		{name: "nine words", query: "one two three four five six seven eight nine", explains: true},
+		{name: "too long", query: strings.Repeat("a", 513), explains: true},
+		// Short words and repeats do not count.
+		{name: "eight words", query: "one two three four five six seven eight ONE of a"},
+		{name: "another reason", query: "linux"},
+	}
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			_, err := client.Search(context.Background(), search.Query{Text: tc.query})
+
+			var problem *ProblemError
+			if !errors.As(err, &problem) {
+				t.Fatalf("expected the server's problem, got %v", err)
+			}
+			if got := strings.Contains(err.Error(), "at most 8 words"); got != tc.explains {
+				t.Fatalf("explains = %v: %v", got, err)
 			}
 		})
 	}
