@@ -87,12 +87,16 @@ func (m *Manager) Configure(cfg config.LoggingConfig, filePath string) error {
 
 // Logger returns the default logger with a component tag attached.
 func (m *Manager) Logger(component string) *slog.Logger {
-	if m == nil || m.logger == nil {
+	if m == nil {
 		return slog.Default().With("component", component)
 	}
 
 	m.mu.RLock()
 	defer m.mu.RUnlock()
+
+	if m.logger == nil {
+		return slog.Default().With("component", component)
+	}
 
 	return m.logger.With("component", component)
 }

@@ -134,6 +134,29 @@ func TestLoggerNilSafe(t *testing.T) {
 	}
 }
 
+// Background goroutines ask for loggers while a settings save reconfigures
+// logging; meaningful under the race detector.
+func TestLoggerDuringConfigure(t *testing.T) {
+	m := &Manager{}
+	if err := m.Configure(config.LoggingConfig{Level: "info"}, ""); err != nil {
+		t.Fatalf("configure: %v", err)
+	}
+
+	done := make(chan struct{})
+	go func() {
+		defer close(done)
+		for range 100 {
+			_ = m.Logger("updates")
+		}
+	}()
+	for range 100 {
+		if err := m.Configure(config.LoggingConfig{Level: "info"}, ""); err != nil {
+			t.Errorf("configure: %v", err)
+		}
+	}
+	<-done
+}
+
 func TestCloseNilSafe(t *testing.T) {
 	m := &Manager{}
 	if err := m.Close(); err != nil {
