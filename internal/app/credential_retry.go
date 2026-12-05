@@ -213,7 +213,9 @@ func (c *Controller) credentialRetryStep(attempt int) (stop bool) {
 	}
 
 	status := keychainLoadStatus(marker, err)
-	c.setCredentialStatus(status)
+	if !c.recordKeychainLoadFailure(status) {
+		return true
+	}
 	if !retryableCredentialStatus(status) {
 		if !marker && credentials.IsNotStored(err) {
 			// The keychain is reachable and reports no entry, but the config
@@ -269,8 +271,27 @@ func (c *Controller) giveUpCredentialRetries(attempts int) {
 		State:   credentials.StateUnavailable,
 		Message: "Gave up waiting for the system keychain; open Settings > Connection and re-enter the credentials.",
 	}
-	c.setCredentialStatus(status)
+	if !c.recordKeychainLoadFailure(status) {
+		return
+	}
 	c.currentLogger().Warn("gave up waiting for system keychain credentials", "backend", status.Backend, "attempts", attempts)
+}
+
+// recordKeychainLoadFailure records why loading the keychain credentials failed
+// and reports whether that is still news. A save made while the load ran may have
+// filled the session or changed the storage mode, and its status must stay. As in
+// applyKeychainCredentials, the check and the write share one lock hold.
+func (c *Controller) recordKeychainLoadFailure(status credentials.Status) bool {
+	c.stateMu.Lock()
+	defer c.stateMu.Unlock()
+
+	if c.config.Connection.CredentialStorage != config.CredentialStorageKeychain ||
+		c.sessionCredentials != (credentials.Credentials{}) {
+		return false
+	}
+	c.credentialStatus = status
+
+	return true
 }
 
 func (c *Controller) keychainLoadContext() (config.CredentialStorageMode, bool) {

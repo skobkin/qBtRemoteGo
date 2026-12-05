@@ -1,6 +1,7 @@
 package app
 
 import (
+	"context"
 	"errors"
 	"io"
 	"log/slog"
@@ -150,6 +151,93 @@ func TestCredentialRetryStepDoesNotClobberSavedCredentials(t *testing.T) {
 	}
 	if got := controller.SessionCredentials(); got != saved {
 		t.Fatalf("retry clobbered the saved credentials: got %#v, want %#v", got, saved)
+	}
+}
+
+// A probe can spend seconds waiting on the wallet. If the user saves in the
+// meantime, its failure is outdated and must not replace the save's status.
+func TestCredentialRetryStepDropsFailureOutdatedByUserAction(t *testing.T) {
+	save := func(fallback CredentialFallbackChoice) func(*testing.T, *Controller) {
+		return func(t *testing.T, c *Controller) {
+			creds := credentials.Credentials{APIKey: testAPIKey}
+			if _, err := c.SaveSettings(context.Background(), c.Config(), creds, fallback); err != nil {
+				t.Errorf("save settings: %v", err)
+			}
+		}
+	}
+	tests := []struct {
+		name     string
+		writeErr error
+		act      func(*testing.T, *Controller)
+	}{
+		{name: "credentials saved to the keychain", act: save(CredentialFallbackUnspecified)},
+		{
+			name:     "credentials kept for the session after a failed write",
+			writeErr: errors.New("write refused"),
+			act:      save(CredentialFallbackSessionOnly),
+		},
+		{
+			name: "storage mode changed",
+			act: func(_ *testing.T, c *Controller) {
+				c.stateMu.Lock()
+				defer c.stateMu.Unlock()
+				c.config.Connection.CredentialStorage = config.CredentialStorageNone
+			},
+		},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			// The next read after arming runs the hook and then fails.
+			var duringRead atomic.Pointer[func()]
+			store := credentials.NewStoreForTests(
+				func(service, user string) (string, error) {
+					if hook := duringRead.Swap(nil); hook != nil {
+						(*hook)()
+
+						return "", errors.New("collection is locked")
+					}
+
+					return "", keyring.ErrNotFound
+				},
+				func(service, user, password string) error { return tc.writeErr },
+				nil,
+			)
+			controller := newKeychainPendingController(t, store)
+			controller.stopCredentialRetries()
+
+			var want credentials.Status
+			hook := func() {
+				tc.act(t, controller)
+				want = controller.CredentialStatus()
+			}
+			duringRead.Store(&hook)
+
+			if stop := controller.credentialRetryStep(1); !stop {
+				t.Error("expected an outdated probe to stop the retry")
+			}
+			if got := controller.CredentialStatus(); got != want {
+				t.Fatalf("the failed probe replaced the status: got %#v, want %#v", got, want)
+			}
+		})
+	}
+}
+
+// The user can also save between the last probe and giving up.
+func TestGiveUpKeepsTheStatusOfSavedCredentials(t *testing.T) {
+	controller := newKeychainPendingController(t, newNotStoredStore())
+	controller.stopCredentialRetries()
+
+	creds := credentials.Credentials{APIKey: testAPIKey}
+	if _, err := controller.SaveSettings(context.Background(), controller.Config(), creds, CredentialFallbackUnspecified); err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+	want := controller.CredentialStatus()
+
+	controller.giveUpCredentialRetries(maxCredentialRetries)
+
+	if got := controller.CredentialStatus(); got != want {
+		t.Fatalf("giving up replaced the status: got %#v, want %#v", got, want)
 	}
 }
 
