@@ -327,6 +327,35 @@ func TestSaveSettingsRequiresDecisionWhenKeychainUnavailableAndCredentialsChange
 	}
 }
 
+// Unchanged credentials need no decision, but the other settings must still be
+// saved when the keychain refuses the write.
+func TestSaveSettingsWithUnchangedCredentialsSurvivesAFailedKeychainWrite(t *testing.T) {
+	cfg := config.Default()
+	cfg.Connection.URL = "https://old.example"
+	cfg.Connection.AuthMethod = config.AuthMethodPassword
+	cfg.Connection.CredentialStorage = config.CredentialStoragePlaintext
+	cfg.Connection.Username = "demo"
+	cfg.Connection.Password = "secret"
+	controller := newTestController(t, cfg, credentials.NewStoreForTests(
+		func(service, user string) (string, error) { return "", keyring.ErrNotFound },
+		func(service, user, password string) error { return errors.New("keychain locked") },
+		func(service, user string) error { return nil },
+	))
+	updated := controller.Config()
+	updated.Connection.URL = "https://new.example"
+
+	result, err := controller.SaveSettings(context.Background(), updated, controller.SessionCredentials(),
+		CredentialFallbackUnspecified)
+
+	if err != nil || result.DecisionRequired {
+		t.Fatalf("save settings: %v, %#v", err, result)
+	}
+	saved := controller.Config().Connection
+	if saved.URL != "https://new.example" || saved.Password != "secret" {
+		t.Fatalf("unexpected connection config: %#v", saved)
+	}
+}
+
 func TestSaveSettingsPlaintextFallback(t *testing.T) {
 	controller := newTestController(t, config.Default(), credentials.NewStoreForTests(
 		func(service, user string) (string, error) { return "", errors.New("keychain unavailable") },

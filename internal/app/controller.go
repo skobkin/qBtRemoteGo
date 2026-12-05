@@ -274,11 +274,18 @@ func (c *Controller) SaveSettings(
 		if err := c.credentialStore.Set(ctx, trimmedCreds); err != nil {
 			status = c.statusFromError(err)
 			c.setCredentialStatus(status)
-			if credsChanged && fallback == CredentialFallbackUnspecified {
-				return SaveSettingsResult{
-					CredentialStatus: status,
-					DecisionRequired: true,
-				}, nil
+			if fallback == CredentialFallbackUnspecified {
+				if credsChanged {
+					return SaveSettingsResult{
+						CredentialStatus: status,
+						DecisionRequired: true,
+					}, nil
+				}
+				// Unchanged credentials need no decision: save the rest and
+				// leave the credential fields as they are.
+				_, err := c.persistConfig(true, applyEdits)
+
+				return SaveSettingsResult{CredentialStatus: status}, err
 			}
 
 			return c.saveWithFallback(applyEdits, trimmedCreds, persistedMode, fallback, status)
