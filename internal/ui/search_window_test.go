@@ -215,6 +215,156 @@ func TestSearchWindowNameSortNeedsAWord(t *testing.T) {
 	}
 }
 
+// A query of ignored words alone would list the newest torrents as if they
+// matched.
+func TestSearchWindowRefusesShortWordsOnly(t *testing.T) {
+	provider := &fakeSearchProvider{}
+	h := newSearchHarness(t, provider)
+
+	h.queryEntry.SetText("4K")
+	h.search()
+	h.sortBy(search.SortSize)
+
+	if len(provider.queries) != 0 || !strings.Contains(h.status.Text, "at least 3 characters") {
+		t.Fatalf("queries = %#v, status = %q", provider.queries, h.status.Text)
+	}
+
+	h.queryEntry.SetText("ubuntu 24")
+	h.search()
+
+	if len(provider.queries) != 1 || h.status.Text != "No results; ignored short words: 24" {
+		t.Fatalf("queries = %#v, status = %q", provider.queries, h.status.Text)
+	}
+}
+
+func TestSearchWindowLongStatusKeepsTheHeight(t *testing.T) {
+	provider := &fakeSearchProvider{}
+	h := newSearchHarness(t, provider)
+	h.win.Resize(fyne.NewSize(880, 620))
+	h.search()
+	before := h.win.Content().MinSize().Height
+
+	provider.err = errors.New(strings.Repeat("the instance refused the request ", 100))
+	h.search()
+
+	if after := h.win.Content().MinSize().Height; after != before {
+		t.Fatalf("minimum height %v became %v", before, after)
+	}
+}
+
+// pressKey delivers a key as the desktop driver does: to the focused widget,
+// and to the window only when nothing has focus.
+func pressKey(c fyne.Canvas, name fyne.KeyName) {
+	event := &fyne.KeyEvent{Name: name}
+	if focused := c.Focused(); focused != nil {
+		focused.TypedKey(event)
+
+		return
+	}
+	if handler := c.OnTypedKey(); handler != nil {
+		handler(event)
+	}
+}
+
+// closeSpy records a close request; the harness closes the window itself.
+type closeSpy struct {
+	fyne.Window
+	closed bool
+}
+
+func (s *closeSpy) Close() { s.closed = true }
+
+func TestSearchWindowEscClosesFromTheQueryField(t *testing.T) {
+	h := newSearchHarness(t, &fakeSearchProvider{})
+	spy := &closeSpy{Window: h.win}
+	h.win = spy
+	h.win.Canvas().Focus(h.queryEntry)
+
+	pressKey(h.win.Canvas(), fyne.KeyEscape)
+
+	if !spy.closed {
+		t.Fatal("Esc did not close the window")
+	}
+}
+
+// Tapping the file tree focuses it, so Esc goes to the tree.
+func TestSearchWindowEscClosesFromTheFileTree(t *testing.T) {
+	provider := &fakeSearchProvider{
+		pages: map[string]search.Page{"": {Results: resultsNamed("a")}},
+		dirs:  map[string]search.DirListing{"": {Entries: []search.FileEntry{{Name: "f"}}}},
+	}
+	h := newSearchHarness(t, provider)
+	spy := &closeSpy{Window: h.win}
+	h.win = spy
+	h.win.Resize(fyne.NewSize(880, 620))
+	h.search()
+	h.showFiles(0)
+	position := fyne.CurrentApp().Driver().AbsolutePositionForObject(h.files.view)
+	test.TapCanvas(h.win.Canvas(), position.AddXY(40, 12))
+	if h.win.Canvas().Focused() != fyne.Focusable(h.files.view) {
+		t.Fatalf("focused = %#v", h.win.Canvas().Focused())
+	}
+
+	pressKey(h.win.Canvas(), fyne.KeyEscape)
+
+	if !spy.closed {
+		t.Fatal("Esc did not close the window")
+	}
+}
+
+func TestSearchWindowReportsFailedFileListings(t *testing.T) {
+	provider := &fakeSearchProvider{
+		pages: map[string]search.Page{"": {Results: resultsNamed("a")}},
+		dirs:  map[string]search.DirListing{"": {Entries: []search.FileEntry{{Name: "f"}}}},
+	}
+	h := newSearchHarness(t, provider)
+	var logged strings.Builder
+	h.logger = slog.New(slog.NewTextHandler(&logged, nil))
+	h.search()
+
+	provider.err = errors.New("temporarily unavailable")
+	h.showFiles(0)
+
+	if h.status.Text != "Could not list files: temporarily unavailable" {
+		t.Fatalf("status = %q", h.status.Text)
+	}
+	if !strings.Contains(logged.String(), "list torrent files") {
+		t.Fatalf("log = %q", logged.String())
+	}
+
+	provider.err = nil
+	h.showFiles(0)
+
+	if h.status.Text != "1 result" {
+		t.Fatalf("status after a retry = %q", h.status.Text)
+	}
+}
+
+// Result IDs belong to one instance, so another one's result must not look busy.
+func TestSearchWindowForgetsPendingAddsWithTheProvider(t *testing.T) {
+	provider := &fakeSearchProvider{pages: map[string]search.Page{"": {Results: resultsNamed("a")}}}
+	h := newSearchHarness(t, provider)
+	h.search()
+	h.deferred = true
+	h.add(0)
+
+	h.useProvider(provider) // as after a settings change
+	h.deferred = false
+	h.search()
+	h.deferred = true
+	h.add(0)
+
+	if len(h.queued) != 2 {
+		t.Fatalf("queued = %d, want 2", len(h.queued))
+	}
+	// The first request, finishing late, does not release the second.
+	h.queued[0]()
+	h.add(0)
+	if len(h.queued) != 2 {
+		t.Fatalf("queued = %d, want 2", len(h.queued))
+	}
+}
+
 func TestSearchWindowDropsStaleResponses(t *testing.T) {
 	provider := &fakeSearchProvider{pages: map[string]search.Page{"": {Results: resultsNamed("a")}}}
 	h := newSearchHarness(t, provider)

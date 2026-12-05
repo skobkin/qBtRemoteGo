@@ -24,10 +24,30 @@ type searchFileNode struct {
 	children []string
 }
 
+// escapeTree is a tree that handles Esc itself: a focused widget receives the
+// keys instead of the window.
+type escapeTree struct {
+	widget.Tree
+	onEscape func()
+}
+
+func (t *escapeTree) TypedKey(event *fyne.KeyEvent) {
+	if event.Name == fyne.KeyEscape && t.onEscape != nil {
+		t.onEscape()
+
+		return
+	}
+	t.Tree.TypedKey(event)
+}
+
 // searchFileTree shows the files of one search result, loading a directory
 // when it is first opened.
 type searchFileTree struct {
 	tree *widget.Tree
+	// view is what goes into the layout: tree with its Esc handling.
+	view *escapeTree
+	// listed, when set, reports the outcome of each directory listing.
+	listed func(resultID string, dirPath string, err error)
 	// nodes is keyed by tree node ID; "" is the root.
 	nodes    map[string]*searchFileNode
 	browser  search.FileBrowser
@@ -41,17 +61,21 @@ type searchFileTree struct {
 
 func newSearchFileTree(run func(work func(), done func())) *searchFileTree {
 	t := &searchFileTree{run: run}
-	t.tree = widget.NewTree(
-		t.children,
-		t.isBranch,
-		func(bool) fyne.CanvasObject {
+	// Built by hand, not with widget.NewTree: the wrapper has to be the widget
+	// Fyne knows, or the keys never reach it.
+	t.view = &escapeTree{Tree: widget.Tree{
+		ChildUIDs: t.children,
+		IsBranch:  t.isBranch,
+		CreateNode: func(bool) fyne.CanvasObject {
 			name := widget.NewLabel("")
 			name.Truncation = fyne.TextTruncateEllipsis
 
 			return container.NewBorder(nil, nil, widget.NewIcon(theme.FileIcon()), widget.NewLabel(""), name)
 		},
-		t.updateNode,
-	)
+		UpdateNode: t.updateNode,
+	}}
+	t.view.ExtendBaseWidget(t.view)
+	t.tree = &t.view.Tree
 	t.tree.OnBranchOpened = t.load
 	t.reset()
 
@@ -140,8 +164,11 @@ func (t *searchFileTree) load(uid string) {
 			return
 		}
 		node.loading = false
+		if t.listed != nil {
+			t.listed(resultID, dirPath, err)
+		}
 		if err != nil {
-			t.setNote(uid, node, "Could not list files: "+err.Error())
+			t.setNote(uid, node, searchListingFailed+err.Error())
 
 			return
 		}

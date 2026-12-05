@@ -12,6 +12,7 @@ import (
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
+	"fyne.io/fyne/v2/layout"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
 
@@ -22,8 +23,9 @@ import (
 )
 
 const (
-	searchIdleStatus  = "Press Enter to search. An empty query lists the newest torrents."
-	searchMinNameSize = 240
+	searchIdleStatus    = "Press Enter to search. An empty query lists the newest torrents."
+	searchListingFailed = "Could not list files: "
+	searchMinNameSize   = 240
 )
 
 // searchBackend is the slice of the controller the search window needs.
@@ -58,11 +60,12 @@ type searchWindow struct {
 	logger   *slog.Logger
 
 	providerSelect *widget.Select
-	queryEntry     *widget.Entry
+	queryEntry     *submitEntry
 	table          *widget.Table
 	files          *searchFileTree
 	filesPane      fyne.CanvasObject
 	status         *widget.Label
+	statusScroll   *container.Scroll
 	moreButton     *widget.Button
 	tooltips       *hoverTooltipManager
 
@@ -173,7 +176,7 @@ func newSearchWindow(fyApp fyne.App, backend searchBackend) *searchWindow {
 			w.useProvider(w.providers[index])
 		}
 	}
-	w.queryEntry = widget.NewEntry()
+	w.queryEntry = newSubmitEntry(false, w.search, w.escape)
 	w.queryEntry.SetPlaceHolder("Search torrents")
 	w.queryEntry.OnSubmitted = func(string) { w.search() }
 	searchButton := widget.NewButtonWithIcon("Search", theme.SearchIcon(), w.search)
@@ -181,34 +184,48 @@ func newSearchWindow(fyApp fyne.App, backend searchBackend) *searchWindow {
 	top := container.NewBorder(nil, nil, w.providerSelect, searchButton, w.queryEntry)
 
 	w.files = newSearchFileTree(func(work func(), done func()) { w.run(work, done) })
+	w.files.view.onEscape = w.escape
+	w.files.listed = w.filesListed
 	w.filesPane = container.NewBorder(
 		widget.NewLabelWithStyle("Files", fyne.TextAlignLeading, fyne.TextStyle{Bold: true}),
-		nil, nil, nil, w.files.tree)
+		nil, nil, nil, w.files.view)
 	split := container.NewVSplit(w.buildResultsTable(), w.filesPane)
 	split.SetOffset(0.65)
 
-	w.status = widget.NewLabel("")
-	w.status.Wrapping = fyne.TextWrapWord
+	w.status, w.statusScroll = newPinnedStatus()
 	w.moreButton = widget.NewButton("Load more", w.loadMore)
-	bottom := container.NewBorder(nil, nil, nil, w.moreButton, w.status)
+	// The status is two rows tall; the button beside it keeps its own height.
+	more := container.NewVBox(layout.NewSpacer(), w.moreButton)
+	bottom := container.NewBorder(nil, nil, nil, more, w.statusScroll)
 
 	content := container.NewBorder(top, bottom, nil, nil, split)
 	w.win.SetContent(container.NewStack(content, tooltipLayer))
+	// Focused widgets get the key instead, so they call escape themselves.
 	w.win.Canvas().SetOnTypedKey(func(event *fyne.KeyEvent) {
-		if event.Name != fyne.KeyEscape {
-			return
+		if event.Name == fyne.KeyEscape {
+			w.escape()
 		}
-		if overlay := w.win.Canvas().Overlays().Top(); overlay != nil {
-			w.win.Canvas().Overlays().Remove(overlay)
-
-			return
-		}
-		w.win.Close()
 	})
 
 	w.setProviders(backend.SearchProviders())
 
 	return w
+}
+
+// escape closes the dialog or popup on top, or else the window.
+func (w *searchWindow) escape() {
+	if overlay := w.win.Canvas().Overlays().Top(); overlay != nil {
+		w.win.Canvas().Overlays().Remove(overlay)
+
+		return
+	}
+	w.win.Close()
+}
+
+// setStatus replaces the status text and shows it from its first line.
+func (w *searchWindow) setStatus(text string) {
+	w.status.SetText(text)
+	w.statusScroll.ScrollToTop()
 }
 
 func (w *searchWindow) setProviders(providers []search.Provider) {
@@ -249,9 +266,11 @@ func (w *searchWindow) useProvider(provider search.Provider) {
 	} else {
 		w.filesPane.Hide()
 	}
+	// Result IDs belong to one instance: pending adds mean nothing to the next.
+	w.adding = map[string]bool{}
 	w.abandonSearch()
 	w.clearResults()
-	w.status.SetText(searchIdleStatus)
+	w.setStatus(searchIdleStatus)
 }
 
 // abandonSearch cancels the requests of the current search.
@@ -274,9 +293,16 @@ func (w *searchWindow) clearResults() {
 	w.moreButton.Hide()
 }
 
-// sortRefusal explains why the sort cannot be used for the text, or is empty.
-func (w *searchWindow) sortRefusal(key string, text string) string {
-	field, ok := w.provider.Capabilities().Field(key)
+// refusal explains why the text cannot be searched for in the given order, or
+// is empty.
+func (w *searchWindow) refusal(key string, text string) string {
+	caps := w.provider.Capabilities()
+	// A query of ignored words alone lists the newest torrents, which would pass
+	// for matches. An empty query asks for exactly those.
+	if ignored, searchable := caps.IgnoredWords(text); len(ignored) > 0 && !searchable {
+		return fmt.Sprintf("Search words need at least %d characters.", caps.MinQueryWord)
+	}
+	field, ok := caps.Field(key)
 	if !ok || field.UsableWith(text) {
 		return ""
 	}
@@ -290,8 +316,8 @@ func (w *searchWindow) sortBy(key string) {
 	if !ok {
 		return
 	}
-	if refusal := w.sortRefusal(key, w.queryEntry.Text); refusal != "" {
-		w.status.SetText(refusal)
+	if refusal := w.refusal(key, w.queryEntry.Text); refusal != "" {
+		w.setStatus(refusal)
 
 		return
 	}
@@ -309,8 +335,8 @@ func (w *searchWindow) search() {
 		return
 	}
 	text := strings.TrimSpace(w.queryEntry.Text)
-	if refusal := w.sortRefusal(w.sort, text); refusal != "" {
-		w.status.SetText(refusal)
+	if refusal := w.refusal(w.sort, text); refusal != "" {
+		w.setStatus(refusal)
 
 		return
 	}
@@ -318,7 +344,7 @@ func (w *searchWindow) search() {
 	w.clearResults()
 	w.query = search.Query{Text: text, Sort: w.sort, Descending: w.descending}
 	w.table.Refresh()
-	w.status.SetText("Searching…")
+	w.setStatus("Searching…")
 	w.fetch(w.query)
 }
 
@@ -328,7 +354,7 @@ func (w *searchWindow) loadMore() {
 	}
 	w.loadingMore = true
 	w.moreButton.Disable()
-	w.status.SetText("Loading more…")
+	w.setStatus("Loading more…")
 	query := w.query
 	query.Cursor = w.nextCursor
 	w.fetch(query)
@@ -349,7 +375,7 @@ func (w *searchWindow) fetch(query search.Query) {
 		w.moreButton.Enable()
 		if err != nil {
 			w.logger.Warn("torrent search failed", "provider", provider.ID(), "error", err)
-			w.status.SetText("Search failed: " + err.Error())
+			w.setStatus("Search failed: " + err.Error())
 
 			return
 		}
@@ -361,8 +387,33 @@ func (w *searchWindow) fetch(query search.Query) {
 			w.moreButton.Hide()
 		}
 		w.table.Refresh()
-		w.status.SetText(searchSummary(len(w.results), w.nextCursor != ""))
+		w.setStatus(w.summary())
 	})
+}
+
+// summary describes the results, naming the words the provider ignored.
+func (w *searchWindow) summary() string {
+	text := searchSummary(len(w.results), w.nextCursor != "")
+	ignored, _ := w.provider.Capabilities().IgnoredWords(w.query.Text)
+	if len(ignored) == 0 {
+		return text
+	}
+
+	return strings.TrimSuffix(text, ".") + "; ignored short words: " + strings.Join(ignored, " ")
+}
+
+// filesListed follows the directory listings of the file tree. The tree cuts a
+// long error short, so the status line shows it in full.
+func (w *searchWindow) filesListed(resultID string, dirPath string, err error) {
+	if err != nil {
+		w.logger.Warn("list torrent files", "provider", w.provider.ID(), "id", resultID, "dir", dirPath, "error", err)
+		w.setStatus(searchListingFailed + err.Error())
+
+		return
+	}
+	if strings.HasPrefix(w.status.Text, searchListingFailed) {
+		w.setStatus(w.summary())
+	}
 }
 
 func searchSummary(count int, more bool) string {
@@ -384,10 +435,12 @@ func (w *searchWindow) add(row int) {
 		return
 	}
 	result := w.results[row]
-	if w.adding[result.ID] {
+	// The set is replaced with the provider; this request stays with its own.
+	adding := w.adding
+	if adding[result.ID] {
 		return
 	}
-	w.adding[result.ID] = true
+	adding[result.ID] = true
 	w.table.Refresh()
 
 	provider, ctx := w.provider, w.lifetime
@@ -396,7 +449,7 @@ func (w *searchWindow) add(row int) {
 	w.run(func() {
 		magnet, err = provider.MagnetURI(ctx, result)
 	}, func() {
-		delete(w.adding, result.ID)
+		delete(adding, result.ID)
 		if ctx.Err() != nil {
 			return
 		}

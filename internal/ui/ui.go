@@ -633,6 +633,9 @@ func (a *application) openSettingsWindow() {
 				return
 			}
 			a.logger = a.logManager.Logger("ui")
+			if a.searchWindow != nil {
+				a.searchWindow.logger = a.logger
+			}
 			a.controller.SetLogger(a.logManager.Logger("controller"))
 			if a.updateChecker != nil {
 				// The checker captured the startup logger; Configure has
@@ -750,7 +753,11 @@ func (a *application) openSettingsWindow() {
 				if result.CredentialStatus.Message != "" {
 					message = result.CredentialStatus.Message + "\n\nPress OK to save the connection credentials or API key in plain text in the local config file.\nPress Cancel to keep the edited credentials only for this session."
 				}
+				// The search settings are saved already: closing the window now
+				// would leave the rest unsaved, so the question gets an answer.
+				win.SetCloseIntercept(func() {})
 				dialog.ShowConfirm("Store credentials as plain text?", message, func(ok bool) {
+					win.SetCloseIntercept(nil)
 					if ok {
 						saveWithFallback(appcore.CredentialFallbackPlaintext)
 						return
