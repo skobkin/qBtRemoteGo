@@ -84,6 +84,8 @@ steps:
       - apk add --no-cache build-base pkgconf mesa-dev libx11-dev libxrandr-dev libxinerama-dev libxcursor-dev libxi-dev wayland-dev libxkbcommon-dev
       - go build -trimpath -o dist/qbtremotego ./cmd/qbtremotego
 
+  # announce.yaml waits for this whole workflow: a tag step added after release would
+  # delay the announcement too.
   release:
     image: goreleaser/goreleaser-cross:v1.26
     depends_on:

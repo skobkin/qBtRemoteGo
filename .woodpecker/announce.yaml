@@ -1,0 +1,121 @@
+# Release announcement (issue #29): after ci.yaml's release step has published a release,
+# post it to a Fediverse account through the Mastodon API (Mastodon, GoToSocial, ...):
+#
+#   compose  reads the release notes (GoReleaser's changelog) from the public Forgejo API
+#            and writes the request body to status.json: the release, its page, the notes
+#            cut to fit ANNOUNCE_MAX_CHARS with a pointer to the release page, the hashtags.
+#   post     sends it with curl to <INSTANCE_BASE_URL>/api/v1/statuses.
+#
+# The release is already published when this runs, and nothing waits for it. A failed post
+# (instance down, token revoked, status refused) is ignored: the pipeline stays green and
+# nothing is retried; post again by hand. compose fails only when its tools cannot be
+# installed or ANNOUNCE_MAX_CHARS is not a number or cannot hold even the release and its
+# link; then post by hand too, and never restart the pipeline: that re-runs the release.
+# Notes compose cannot read are left out, the release page is always linked.
+#
+# Secrets (Woodpecker, available to the tag event, no image filter): INSTANCE_BASE_URL and
+# INSTANCE_TOKEN (scope write:statuses), in post only. Both must exist before a tag is
+# pushed: Woodpecker creates no workflow of a pipeline whose from_secret it cannot resolve,
+# release included. INSTANCE_BASE_URL=off keeps the announcement off (post refuses it and
+# is ignored).
+when:
+  - event: tag
+
+# Runs only after ci.yaml succeeded, which on a tag means the release step published the
+# release. A step added to ci.yaml after release would delay the announcement too.
+depends_on:
+  - ci
+
+# Workflows share nothing, and the repository is not needed: the notes come from the API.
+skip_clone: true
+
+steps:
+  # No secret here: the release is public. jq writes the JSON, so the notes need no escaping.
+  compose:
+    image: alpine:3.24.4
+    environment:
+      # The longest status to post; longer release notes are cut to fit. Keep it within the
+      # instance's own limit (GoToSocial's default is 5000, Mastodon's 500): a status over
+      # that limit is refused.
+      ANNOUNCE_MAX_CHARS: "5000"
+      ANNOUNCE_HASHTAGS: "#qBtRemoteGo #qBittorrent #torrent #GUI #remote #client #Go #release #update"
+    commands:
+      - apk add --no-cache curl jq
+      - |
+        api="$CI_FORGE_URL/api/v1/repos/$CI_REPO/releases/tags/$CI_COMMIT_TAG"
+        # The notes go to jq in a file, never as an argument: Linux limits one to 128 KiB.
+        : > notes.txt
+        if curl -fsS --max-time 60 -o release.json "$api" && jq -e '.body | strings' release.json > /dev/null; then
+          jq -j .body release.json > notes.txt
+        else
+          echo "WARNING: cannot read the release notes from $api: announcing without them"
+        fi
+        url="$CI_REPO_URL/releases/tag/$CI_COMMIT_TAG"
+        jq -n --arg tag "$CI_COMMIT_TAG" --arg url "$url" --rawfile notes notes.txt --arg hashtags "$ANNOUNCE_HASHTAGS" --argjson max "$ANNOUNCE_MAX_CHARS" '
+          def nl: [10] | implode;
+          # Never fewer than any instance counts: Mastodon counts a link as 23 characters and
+          # punctuation after it separately, GoToSocial the text as written. So a link counts
+          # as the larger of 23 and its length, its trailing punctuation apart; code points,
+          # never fewer than the user-visible characters either counts.
+          def mlen: gsub("(?<u>https?://[^[:space:]]*?)(?<p>[[:punct:]]*)(?=[[:space:]]|$)";
+            (if (.u | length) < 23 then "x" * 23 else .u end) + .p) | length;
+          def status($n): "qBtRemoteGo " + $tag + " released" + nl + $url + nl + nl
+            + (if $n == "" then "" else $n + nl + nl end) + $hashtags;
+          # GoReleaser markdown as plain text: "Features:" for "### Features", no commit hashes.
+          ($notes | split(nl)
+            | map(sub("[[:space:]]+$"; "") | sub("^#+ +(?<h>.+)$"; .h + ":") | sub("^[*] [0-9a-f]{40} "; "* "))
+            | map(select(. != "Changelog:")) | join(nl)
+            | sub("^[[:space:]]+"; "") | sub("[[:space:]]+$"; "")) as $n
+          | ($n | split(nl)) as $lines
+          | (status($n) | select(mlen <= $max))
+            // first(range($lines | length - 1; 0; -1) as $k
+                | select($lines[$k - 1] | endswith(":") | not)
+                | status(($lines[0:$k] | join(nl)) + nl + "... (the full notes are on the release page)")
+                | select(mlen <= $max))
+            // (status("") | select(mlen <= $max))
+            // error("ANNOUNCE_MAX_CHARS=" + ($max | tostring) + " cannot hold even the release and its link")
+          | {status: ., visibility: "public", language: "en"}' > status.json
+        jq -r .status status.json
+
+  # The only step with the token. Its image ships curl and a shell, so nothing is installed
+  # here. The token never reaches a command line (ps, /proc/<pid>/cmdline) or curl's
+  # environment: the shell's printf builtin hands the Authorization header to curl on
+  # stdin (-H @-). The token goes nowhere but the validated https base URL: --proto =https,
+  # no redirect is followed (no -L), and -q keeps any curlrc out. Nothing prints the token
+  # or the header, and the instance's response body is discarded unread (-o /dev/null): an
+  # authenticated answer may echo the request, so only the HTTP code is logged (curl's own
+  # error, when it cannot resolve or reach the instance, names its host); Woodpecker's
+  # masking of secrets in the log is a second line of defence only.
+  # Idempotency-Key: a rerun within the hour does not post twice on Mastodon (GoToSocial
+  # does not document the header).
+  post:
+    image: curlimages/curl:8.23.0@sha256:3fb7e13e5d179a845c97d78204f3f1064d1907037f26a3ebf91710571151fd93
+    depends_on: [compose]
+    failure: ignore
+    environment:
+      INSTANCE_BASE_URL:
+        from_secret: INSTANCE_BASE_URL
+      INSTANCE_TOKEN:
+        from_secret: INSTANCE_TOKEN
+    commands:
+      - |
+        case "$INSTANCE_BASE_URL" in
+          *[!A-Za-z0-9.:/-]*) echo "refused: INSTANCE_BASE_URL may hold letters, digits, dots, hyphens and https://host[:port] only"; exit 1 ;;
+        esac
+        if ! echo "$INSTANCE_BASE_URL" | grep -Eqx 'https://[A-Za-z0-9]([A-Za-z0-9.-]*[A-Za-z0-9])?(:[0-9]{1,5})?/?'; then
+          echo "refused: INSTANCE_BASE_URL must be https://host[:port], without a path, user or query"; exit 1
+        fi
+        case "$INSTANCE_TOKEN" in
+          "" | *[!A-Za-z0-9._~+/=-]*) echo "refused: INSTANCE_TOKEN is empty or not a bearer token"; exit 1 ;;
+        esac
+        case "$INSTANCE_BASE_URL" in
+          */) endpoint="$INSTANCE_BASE_URL"api/v1/statuses ;;
+          *) endpoint="$INSTANCE_BASE_URL/api/v1/statuses" ;;
+        esac
+        token="$INSTANCE_TOKEN"
+        unset INSTANCE_TOKEN
+        code=$(printf 'Authorization: Bearer %s' "$token" | curl -q -sS --proto =https --connect-timeout 20 --max-time 60 -H @- -H "Content-Type: application/json" -H "Idempotency-Key: qBtRemoteGo-$CI_COMMIT_TAG" --data-binary @status.json -o /dev/null -w '%{http_code}' "$endpoint")
+        case "$code" in
+          2??) echo "posted (HTTP $code)" ;;
+          *) echo "the instance did not post the status (HTTP $code)"; exit 1 ;;
+        esac
