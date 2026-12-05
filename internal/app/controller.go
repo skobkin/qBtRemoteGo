@@ -9,6 +9,7 @@ import (
 	"strconv"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/skobkin/qbtremotego/internal/config"
@@ -43,12 +44,16 @@ type Controller struct {
 	cachedClient       *qbt.Client
 	cachedClientConfig qbt.ClientConfig
 
-	// Search provider state (see search.go). secretStore is set once; the
-	// rest is guarded by stateMu.
+	// Search provider state (see search.go). secretStore is set once and
+	// searchSaves is atomic; the rest is guarded by stateMu.
 	secretStore        credentials.SecretStore
 	searchToken        string
+	searchTokenRead    *keychainRead
 	cachedSearchClient *magnetico.Client
 	cachedSearchConfig magnetico.Config
+	// searchSaves is bumped when a search save starts and when it ends, so it
+	// is odd while one runs (they come from the settings window, one at a time).
+	searchSaves atomic.Uint64
 
 	// Background keychain retry state (see credential_retry.go).
 	// credentialRetryActive is guarded by stateMu; the channels are closed at
@@ -1012,6 +1017,17 @@ func cmpFloat(a float64, b float64) int {
 // config.AddRecentPath). The returned bool reports whether the config was
 // persisted even when err is non-nil (integration sync warnings).
 func (c *Controller) persistConfig(syncIntegrations bool, mutate func(cfg *config.AppConfig)) (bool, error) {
+	return c.persistConfigThen(syncIntegrations, mutate, nil)
+}
+
+// persistConfigThen is persistConfig with a hook that runs after a successful
+// write while the lock is still held, so that state belonging to the new config
+// is published together with it.
+func (c *Controller) persistConfigThen(
+	syncIntegrations bool,
+	mutate func(cfg *config.AppConfig),
+	written func(),
+) (bool, error) {
 	c.stateMu.Lock()
 	cfg := c.config
 	if mutate != nil {
@@ -1023,6 +1039,9 @@ func (c *Controller) persistConfig(syncIntegrations bool, mutate func(cfg *confi
 		return false, err
 	}
 	c.config = cfg
+	if written != nil {
+		written()
+	}
 	c.stateMu.Unlock()
 
 	if !syncIntegrations {

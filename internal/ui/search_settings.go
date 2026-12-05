@@ -107,12 +107,27 @@ func newMagneticoSettingsForm(cfg config.MagneticoConfig, token string, stored b
 }
 
 func (f *magneticoSettingsForm) syncTokenPlaceholder() {
-	if f.stored && searchStorageMode(f.storage.Selected) == config.CredentialStorageKeychain {
+	if f.keepsStored() && searchStorageMode(f.storage.Selected) == config.CredentialStorageKeychain {
 		f.token.SetPlaceHolder("Stored in the system keychain — leave empty to keep")
 
 		return
 	}
 	f.token.SetPlaceHolder("mgt_…")
+}
+
+// keepsStored reports that saving an empty field keeps the stored token: one in
+// the system keychain, which the form does not show.
+func (f *magneticoSettingsForm) keepsStored() bool {
+	return f.stored && f.initial.TokenStorage == config.CredentialStorageKeychain
+}
+
+// saved shows what a save stored, so that another save from the same window
+// starts from it: an empty field would otherwise remove a token that has just
+// left the keychain.
+func (f *magneticoSettingsForm) saved(cfg config.MagneticoConfig, token string, stored bool) {
+	f.initial, f.stored = cfg, stored
+	f.token.SetText(token)
+	f.syncTokenPlaceholder()
 }
 
 // setTester wires the Test button. test runs off the UI thread.
@@ -149,16 +164,17 @@ func (f *magneticoSettingsForm) tokenInput() string {
 	return strings.TrimSpace(f.token.Text)
 }
 
-// validate checks the settings of an enabled provider.
+// validate checks the settings of an enabled provider. Those of a disabled one
+// are hidden, and must not block saving.
 func (f *magneticoSettingsForm) validate() error {
 	cfg, token := f.config(), f.tokenInput()
+	if !cfg.Enabled {
+		return nil
+	}
 	if token != "" {
 		if err := magnetico.ValidateToken(token); err != nil {
 			return fmt.Errorf("%s: %w", magnetico.ProviderName, err)
 		}
-	}
-	if !cfg.Enabled {
-		return nil
 	}
 	if cfg.BaseURL == "" {
 		return errors.New(magnetico.ProviderName + ": base URL is required")
@@ -170,7 +186,7 @@ func (f *magneticoSettingsForm) validate() error {
 	// not block saving unrelated settings.
 	sessionOnlyBefore := f.initial.Enabled && f.initial.TokenStorage == config.CredentialStorageNone &&
 		cfg.TokenStorage == config.CredentialStorageNone
-	if token == "" && !f.stored && !sessionOnlyBefore {
+	if token == "" && !f.keepsStored() && !sessionOnlyBefore {
 		return errors.New(magnetico.ProviderName + ": API token is required")
 	}
 

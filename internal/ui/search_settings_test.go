@@ -121,6 +121,49 @@ func TestMagneticoSettingsValidate(t *testing.T) {
 	}
 }
 
+// Only a keychain token, which the form does not show, is kept by an empty
+// field; and a hidden field is not validated.
+func TestMagneticoSettingsValidateShownAndHiddenTokens(t *testing.T) {
+	test.NewTempApp(t)
+	form := newMagneticoSettingsForm(config.MagneticoConfig{
+		Enabled: true, BaseURL: "https://m.example", TokenStorage: config.CredentialStoragePlaintext,
+	}, "mgt_old", true)
+
+	form.token.SetText("")
+	if err := form.validate(); err == nil || !strings.Contains(err.Error(), "token is required") {
+		t.Fatalf("cleared token: %v", err)
+	}
+
+	form.token.SetText("mgt bad")
+	form.enabled.SetChecked(false)
+	if err := form.validate(); err != nil {
+		t.Fatalf("hidden token: %v", err)
+	}
+}
+
+// After a save moved the token out of the keychain, the next one must not see
+// an empty field and remove it.
+func TestMagneticoSettingsShowWhatWasSaved(t *testing.T) {
+	test.NewTempApp(t)
+	cfg := config.MagneticoConfig{
+		Enabled: true, BaseURL: "https://m.example", TokenStorage: config.CredentialStorageKeychain,
+	}
+	form := newMagneticoSettingsForm(cfg, "", true)
+	cfg.TokenStorage = config.CredentialStoragePlaintext
+	form.storage.SetSelected(searchStorageLabel(cfg.TokenStorage))
+
+	form.saved(cfg, "mgt_moved", true)
+
+	if got := form.tokenInput(); got != "mgt_moved" {
+		t.Fatalf("token = %q", got)
+	}
+	// The shown token is not in the keychain, whatever is selected next.
+	form.storage.SetSelected(searchStorageLabel(config.CredentialStorageKeychain))
+	if strings.Contains(form.token.PlaceHolder, "keychain") {
+		t.Fatalf("placeholder = %q", form.token.PlaceHolder)
+	}
+}
+
 func TestIntegrationSettingsHasSearchSection(t *testing.T) {
 	test.NewTempApp(t)
 	form := newMagneticoSettingsForm(config.MagneticoConfig{}, "", false)

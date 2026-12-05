@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/skobkin/qbtremotego/internal/config"
+	"github.com/skobkin/qbtremotego/internal/credentials"
 	"github.com/skobkin/qbtremotego/internal/search"
 	"github.com/skobkin/qbtremotego/internal/search/magnetico"
 )
@@ -56,8 +57,10 @@ func (c *Controller) SearchToken() string {
 }
 
 // SaveSearchSettings stores the search settings and the magnetico-web token.
-// An empty token keeps the stored one, moving it if the storage mode changed.
-// On error nothing is persisted.
+// token is what the settings form holds: an empty one keeps a token in the
+// system keychain, which the form does not show, and removes any other. The
+// field of a disabled integration is hidden, so text left in it is ignored. A
+// kept token moves with a changed storage mode. On error nothing is persisted.
 func (c *Controller) SaveSearchSettings(ctx context.Context, cfg config.SearchConfig, token string) error {
 	token = strings.TrimSpace(token)
 	c.registerSearchToken(token)
@@ -66,6 +69,10 @@ func (c *Controller) SaveSearchSettings(ctx context.Context, cfg config.SearchCo
 	previous := c.Config().Search.Magnetico
 	storedInKeychain := previous.TokenStorage == config.CredentialStorageKeychain && previous.KeychainHasToken
 
+	hidden := !next.Enabled && token != ""
+	if hidden {
+		token = ""
+	}
 	if next.Enabled {
 		if _, err := magnetico.NormalizeBaseURL(next.BaseURL); err != nil {
 			return err
@@ -78,29 +85,41 @@ func (c *Controller) SaveSearchSettings(ctx context.Context, cfg config.SearchCo
 	}
 
 	effective := token
-	if effective == "" {
+	if effective == "" && (hidden || previous.TokenStorage == config.CredentialStorageKeychain) {
 		effective = c.sessionSearchToken()
 	}
 	next.Token = ""
 	next.KeychainHasToken = false
 
+	// Until both are written, the keychain and the config disagree.
+	c.searchSaves.Add(1)
+	defer c.searchSaves.Add(1)
+
+	// undo takes the keychain back if the config cannot be written.
+	var undo func() error
 	switch next.TokenStorage {
 	case config.CredentialStorageKeychain:
 		next.KeychainHasToken = storedInKeychain
 		if token != "" || (!storedInKeychain && effective != "") {
-			if err := c.setSearchSecret(ctx, effective); err != nil {
+			restore, err := c.replaceSearchSecret(ctx, effective, storedInKeychain)
+			if err != nil {
 				return err
 			}
+			undo = restore
 			next.KeychainHasToken = true
 		}
 	case config.CredentialStoragePlaintext, config.CredentialStorageNone:
 		// The token has to be read before its keychain entry goes away.
 		if effective == "" && storedInKeychain {
 			stored, err := c.readSearchSecret(ctx)
-			if err != nil {
+			switch {
+			case err == nil:
+				effective = stored
+			case !credentials.IsNotStored(err):
 				return err
+			case next.Enabled:
+				return fmt.Errorf("%w; paste the token again", err)
 			}
-			effective = stored
 		}
 		if next.TokenStorage == config.CredentialStoragePlaintext {
 			next.Token = effective
@@ -109,16 +128,22 @@ func (c *Controller) SaveSearchSettings(ctx context.Context, cfg config.SearchCo
 		return fmt.Errorf("unsupported token storage: %q", next.TokenStorage)
 	}
 
-	if _, err := c.persistConfig(false, func(dst *config.AppConfig) {
+	// The URL and the token are published together, so that no request pairs
+	// one instance's token with another's URL.
+	if _, err := c.persistConfigThen(false, func(dst *config.AppConfig) {
 		dst.Search.Magnetico = next
+	}, func() {
+		c.searchToken = effective
+		c.cachedSearchClient = nil
 	}); err != nil {
+		if undo != nil {
+			if undoErr := undo(); undoErr != nil {
+				err = errors.Join(err, fmt.Errorf("restore the previous token in the system keychain: %w", undoErr))
+			}
+		}
+
 		return err
 	}
-
-	c.stateMu.Lock()
-	c.searchToken = effective
-	c.cachedSearchClient = nil
-	c.stateMu.Unlock()
 
 	if storedInKeychain && next.TokenStorage != config.CredentialStorageKeychain {
 		if err := c.deleteSearchSecret(ctx); err != nil {
@@ -141,8 +166,12 @@ func (c *Controller) TestSearchProvider(ctx context.Context, cfg config.Magnetic
 		token = stored
 	}
 	c.registerSearchToken(token)
-	client, err := magnetico.NewClient(magnetico.Config{BaseURL: cfg.BaseURL, Token: token}, c.currentLogger(),
-		magnetico.WithScrubber(c.secrets.Current))
+	// The check lists a single torrent, so it does not wait as long as a search.
+	client, err := magnetico.NewClient(
+		magnetico.Config{BaseURL: cfg.BaseURL, Token: token, Timeout: magnetico.DefaultTimeout},
+		c.currentLogger(),
+		magnetico.WithScrubber(c.secrets.Current),
+	)
 	if err != nil {
 		return err
 	}
@@ -158,48 +187,115 @@ func (c *Controller) sessionSearchToken() string {
 	return c.searchToken
 }
 
+var errSearchSettingsChanged = errors.New("the search settings changed, try again")
+
 // searchTokenForUse returns the session token, reading it from the system
 // keychain first if that is where it is.
 func (c *Controller) searchTokenForUse(ctx context.Context) (string, error) {
-	c.stateMu.RLock()
+	c.stateMu.Lock()
 	token := c.searchToken
 	cfg := c.config.Search.Magnetico
-	c.stateMu.RUnlock()
-
-	if token != "" {
-		return token, nil
+	var read *keychainRead
+	if token == "" && cfg.TokenStorage == config.CredentialStorageKeychain && cfg.KeychainHasToken {
+		read = c.joinSearchTokenReadLocked(ctx)
 	}
-	if cfg.TokenStorage != config.CredentialStorageKeychain || !cfg.KeychainHasToken {
+	c.stateMu.Unlock()
+
+	switch {
+	case token != "":
+		return token, nil
+	case read == nil:
 		return "", errors.New("no magnetico-web API token is stored; open Settings > Integration and paste it")
 	}
 
-	stored, err := c.readSearchSecret(ctx)
-	if err != nil {
-		return "", err
+	return read.wait(ctx)
+}
+
+// keychainRead is one read of the search token from the system keychain,
+// shared by everyone who needs the token while it runs, so that a locked
+// wallet prompts once.
+type keychainRead struct {
+	started time.Time
+	// saves is the save counter when the read started.
+	saves uint64
+	done  chan struct{} // closed once token and err are set
+	token string
+	err   error
+}
+
+// joinSearchTokenReadLocked returns the read in progress or starts one. A read
+// is replaced when a save made its result useless, or when it has run so long
+// that it is taken for stuck. The caller holds stateMu.
+func (c *Controller) joinSearchTokenReadLocked(ctx context.Context) *keychainRead {
+	saves := c.searchSaves.Load()
+	if read := c.searchTokenRead; read != nil && read.saves == saves && time.Since(read.started) < searchKeychainReadTimeout {
+		return read
 	}
+	read := &keychainRead{started: time.Now(), saves: saves, done: make(chan struct{})}
+	c.searchTokenRead = read
+	// The read outlives the request that started it: others may be waiting,
+	// and the keychain ignores cancellation anyway.
+	go c.runSearchTokenRead(context.WithoutCancel(ctx), read)
+
+	return read
+}
+
+func (c *Controller) runSearchTokenRead(ctx context.Context, read *keychainRead) {
+	token, err := c.getSearchSecret(ctx)
 
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
-	// A save may have set a newer token while the keychain was being read.
-	if c.searchToken == "" {
-		c.searchToken = stored
-	}
+	defer close(read.done)
 
-	return c.searchToken, nil
+	if c.searchTokenRead == read {
+		c.searchTokenRead = nil
+	}
+	switch {
+	case err != nil:
+		read.err = keychainReadError(err)
+	case read.saves%2 != 0 || read.saves != c.searchSaves.Load():
+		// A save was writing the keychain: this may be its token, while the
+		// URL is still the previous one.
+		read.err = errSearchSettingsChanged
+	default:
+		if c.searchToken == "" {
+			c.searchToken = token
+		}
+		read.token = c.searchToken
+	}
+}
+
+// wait returns the result of the read, giving up when the caller does or after
+// the timeout. The read itself carries on and keeps a token that comes late.
+func (r *keychainRead) wait(ctx context.Context) (string, error) {
+	timer := time.NewTimer(searchKeychainReadTimeout)
+	defer timer.Stop()
+
+	select {
+	case <-r.done:
+		return r.token, r.err
+	case <-ctx.Done():
+		return "", ctx.Err()
+	case <-timer.C:
+		return "", keychainReadError(errKeychainTimeout)
+	}
 }
 
 // magneticoClient returns the cached client, rebuilding it when the URL or the
 // token changed (the config struct doubles as the cache key, like client()).
 func (c *Controller) magneticoClient(ctx context.Context) (*magnetico.Client, error) {
-	token, err := c.searchTokenForUse(ctx)
-	if err != nil {
+	if _, err := c.searchTokenForUse(ctx); err != nil {
 		return nil, err
 	}
 
 	c.stateMu.Lock()
 	defer c.stateMu.Unlock()
 
-	key := magnetico.Config{BaseURL: c.config.Search.Magnetico.BaseURL, Token: token}
+	// Read together with the URL: a save publishes the two together.
+	if c.searchToken == "" {
+		return nil, errSearchSettingsChanged
+	}
+	key := magnetico.Config{BaseURL: c.config.Search.Magnetico.BaseURL, Token: c.searchToken}
 	if c.cachedSearchClient != nil && c.cachedSearchConfig == key {
 		return c.cachedSearchClient, nil
 	}
@@ -215,19 +311,60 @@ func (c *Controller) magneticoClient(ctx context.Context) (*magnetico.Client, er
 
 var errNoSecretStore = errors.New("the system keychain is not available")
 
-func (c *Controller) readSearchSecret(ctx context.Context) (string, error) {
+func keychainReadError(err error) error {
+	return fmt.Errorf("read magnetico-web token from the system keychain: %w", err)
+}
+
+// getSearchSecret reads the token from the system keychain, waiting as long as
+// that takes.
+func (c *Controller) getSearchSecret(ctx context.Context) (string, error) {
 	if c.secretStore == nil {
 		return "", errNoSecretStore
 	}
-	secret, err := callWithTimeout(searchKeychainReadTimeout, func() (string, error) {
-		return c.secretStore.GetSecret(ctx, magneticoTokenAccount)
-	})
+	secret, err := c.secretStore.GetSecret(ctx, magneticoTokenAccount)
 	if err != nil {
-		return "", fmt.Errorf("read magnetico-web token from the system keychain: %w", err)
+		return "", err
 	}
 	c.registerSearchToken(secret)
 
 	return secret, nil
+}
+
+// readSearchSecret is getSearchSecret with a bounded wait.
+func (c *Controller) readSearchSecret(ctx context.Context) (string, error) {
+	secret, err := callWithTimeout(searchKeychainReadTimeout, func() (string, error) {
+		return c.getSearchSecret(ctx)
+	})
+	if err != nil {
+		return "", keychainReadError(err)
+	}
+
+	return secret, nil
+}
+
+// replaceSearchSecret stores the token in the system keychain and returns how
+// to undo that. replacing says there is an entry to bring back.
+func (c *Controller) replaceSearchSecret(ctx context.Context, token string, replacing bool) (func() error, error) {
+	var previous string
+	if replacing {
+		// Like the write, this waits for a locked wallet.
+		stored, err := c.getSearchSecret(ctx)
+		if err != nil && !credentials.IsNotStored(err) {
+			return nil, keychainReadError(err)
+		}
+		previous = stored
+	}
+	if err := c.setSearchSecret(ctx, token); err != nil {
+		return nil, err
+	}
+
+	return func() error {
+		if previous == "" {
+			return c.deleteSearchSecret(ctx)
+		}
+
+		return c.setSearchSecret(ctx, previous)
+	}, nil
 }
 
 func (c *Controller) setSearchSecret(ctx context.Context, token string) error {

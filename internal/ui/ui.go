@@ -739,6 +739,7 @@ func (a *application) openSettingsWindow() {
 			dialog.ShowError(fmt.Errorf("save search settings: %w", err), win)
 			return
 		}
+		magneticoForm.saved(a.controller.Config().Search.Magnetico, a.controller.SearchToken(), a.controller.SearchTokenStored())
 		a.syncSearchAvailability()
 
 		var saveWithFallback func(appcore.CredentialFallbackChoice)
