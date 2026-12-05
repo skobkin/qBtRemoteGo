@@ -53,6 +53,8 @@ steps:
       - export CGO_ENABLED=0
       # The ci tag selects Fyne's software driver, so no cgo/X11/GL headers are needed.
       - go vet -tags ci ./...
+      # Package-manager builds leave self-update out; keep that variant compiling.
+      - go vet -tags 'ci no_selfupdate' ./...
 
   test:
     image: golang:1.26-alpine
