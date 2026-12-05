@@ -10,7 +10,7 @@
 - `internal/resources/assets`: packaged SVG assets used by the GUI and release icon generation.
 - `docs/qbittorrent/`: cached qBittorrent WebAPI reference (OpenAPI, derived from the qBittorrent source of the named release; the source wins over the official wiki). Consult it before changing `internal/qbt`, and update it when the client starts using new endpoints or keys.
 - `.golangci.yml`, `.goreleaser.yml`, `.woodpecker/ci.yaml`, `.woodpecker/announce.yaml`, and `docs/windows.md`: CI/release files that should stay aligned with code and asset changes.
-- `.woodpecker/announce.yaml` posts every tagged release to the Fediverse once the `ci` workflow succeeds; `ANNOUNCE_MAX_CHARS` in it sets the post length limit. Its secrets `INSTANCE_BASE_URL` (`https://host[:port]`, or `off` to disable posting) and `INSTANCE_TOKEN` (scope `write:statuses`) must stay available to the `tag` event: a missing one stops the whole tag pipeline, release included.
+- `.woodpecker/announce.yaml` posts every tagged release to the Fediverse once the `ci` workflow succeeds, using the `skobkin/woodpecker-mastodon-post` plugin; `max_chars` in it sets the post length limit. Its secrets `INSTANCE_BASE_URL` (`https://host[:port]`, or `off` to disable posting) and `INSTANCE_TOKEN` (scope `write:statuses`) must stay available to the `tag` event: a missing one stops the whole tag pipeline, release included.
 
 ## Build, Test, and Development Commands
 - `go build ./...`: build all packages and the GUI binary.
