@@ -103,6 +103,9 @@ func TestCredentialRetryStepLoadsCredentialsAfterRecovery(t *testing.T) {
 		nil,
 	)
 	controller := newKeychainPendingController(t, store)
+	// Stop the background loop first: the manual step below must be the only
+	// one running, or a late "not found" from the loop overwrites its status.
+	controller.stopCredentialRetries()
 
 	recovered.Store(true)
 	if stop := controller.credentialRetryStep(1); !stop {
@@ -389,6 +392,10 @@ func TestSuccessfulRetryLoadBackfillsMarker(t *testing.T) {
 	if !controller.credentialsRetryPending() {
 		t.Fatal("expected the grace retry to be probing after the failed startup read")
 	}
+	// Stop the background loop before the store recovers: if the loop loads the
+	// credentials, the manual step returns early while the loop is still
+	// persisting the marker.
+	controller.stopCredentialRetries()
 
 	recovered.Store(true)
 	if stop := controller.credentialRetryStep(1); !stop {
