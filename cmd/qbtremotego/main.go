@@ -25,12 +25,9 @@ const alreadyRunningMessage = "qBtRemoteGo is already running for this user.\nCl
 func main() {
 	// Resolved before anything can replace the binary: after an update the
 	// running file is no longer the one installed under its name.
-	executable, err := resolveExecutable()
-	if err != nil {
-		slog.Warn("resolve executable path; restart after an update is unavailable", "error", err)
-	}
+	executable, resolveErr := resolveExecutable()
 
-	restart, err := run(executable)
+	restart, err := run(executable, resolveErr)
 	if err != nil {
 		slog.Error("run app", "error", err)
 		os.Exit(1)
@@ -38,10 +35,21 @@ func main() {
 	// run has released the single-instance lock, so the new process can take it.
 	if restart {
 		if err := relaunch(executable, (*exec.Cmd).Start); err != nil {
-			slog.Error("restart after update", "error", err)
+			reportRestartFailure(err)
 			os.Exit(1)
 		}
 	}
+}
+
+// reportRestartFailure logs err after run has closed the log file, reopening
+// it: a windowed build has no console to show the error on.
+func reportRestartFailure(err error) {
+	if log, logErr := initBootstrapLogger(); logErr == nil {
+		defer func() {
+			_ = log.Close()
+		}()
+	}
+	slog.Error("restart after update", "error", err)
 }
 
 func resolveExecutable() (string, error) {
@@ -66,7 +74,7 @@ func relaunch(executable string, start func(*exec.Cmd) error) error {
 	return nil
 }
 
-func run(executable string) (restart bool, err error) {
+func run(executable string, resolveErr error) (restart bool, err error) {
 	bootstrapLog, err := initBootstrapLogger()
 	if err != nil {
 		return false, err
@@ -74,6 +82,10 @@ func run(executable string) (restart bool, err error) {
 	defer func() {
 		_ = bootstrapLog.Close()
 	}()
+	// Reported only now, so that it reaches the log file.
+	if resolveErr != nil {
+		slog.Warn("resolve executable path; restart after an update is unavailable", "error", resolveErr)
+	}
 
 	initialInvocation := appcore.ParseInvocationArgs(os.Args[1:])
 	if !initialInvocation.Empty() {
