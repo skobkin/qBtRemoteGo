@@ -34,6 +34,19 @@ func (s stubUpdater) Apply(
 	return s.apply(onProgress)
 }
 
+// contextUpdater exposes the context Apply runs with.
+type contextUpdater struct {
+	stubUpdater
+	apply func(ctx context.Context, onProgress func(fyneupdate.Progress))
+}
+
+func (c contextUpdater) Apply(
+	ctx context.Context, _ updates.Result, onProgress func(fyneupdate.Progress),
+) (fyneupdate.Applied, error) {
+	c.apply(ctx, onProgress)
+	return fyneupdate.Applied{}, ctx.Err()
+}
+
 // quitRecorder counts Quit calls instead of ending the application.
 type quitRecorder struct {
 	fyne.App
@@ -84,6 +97,7 @@ func TestInstallGuardAllowsOneApplyAtATime(t *testing.T) {
 		if calls.Add(1) == 1 {
 			close(entered)
 			<-release
+			return fyneupdate.Applied{}, errors.New("download failed")
 		}
 		return fyneupdate.Applied{}, nil
 	}}}
@@ -108,6 +122,87 @@ func TestInstallGuardAllowsOneApplyAtATime(t *testing.T) {
 	<-done
 	if _, err := guard.Apply(context.Background(), updates.Result{}, nil); err != nil {
 		t.Fatalf("Apply after the first finished: %v", err)
+	}
+}
+
+// The library would answer a second attempt with advice to recover from the
+// backup the first one left behind.
+func TestInstallGuardOffersNothingAfterInstall(t *testing.T) {
+	var calls int
+	guard := &installGuard{Updater: stubUpdater{apply: func(func(fyneupdate.Progress)) (fyneupdate.Applied, error) {
+		calls++
+		return fyneupdate.Applied{Version: "2.0.0"}, nil
+	}}}
+	if _, err := guard.Apply(context.Background(), updates.Result{}, nil); err != nil {
+		t.Fatalf("Apply: %v", err)
+	}
+
+	_, checkErr := guard.Check(context.Background(), updates.Result{})
+	_, applyErr := guard.Apply(context.Background(), updates.Result{}, nil)
+
+	for name, err := range map[string]error{"Check": checkErr, "Apply": applyErr} {
+		var updateErr *fyneupdate.Error
+		if !errors.As(err, &updateErr) || updateErr.Retryable || !strings.Contains(updateErr.Summary, "restart") {
+			t.Fatalf("%s error = %v, want a final advice to restart", name, err)
+		}
+	}
+	if calls != 1 {
+		t.Fatalf("inner Apply calls = %d, want 1", calls)
+	}
+}
+
+func TestInstallGuardShutdown(t *testing.T) {
+	tests := []struct {
+		name         string
+		installing   bool
+		wantCanceled bool
+	}{
+		{name: "cancels a download", wantCanceled: true},
+		{name: "waits for an installation", installing: true},
+	}
+
+	for _, tc := range tests {
+		t.Run(tc.name, func(t *testing.T) {
+			entered := make(chan context.Context)
+			release := make(chan struct{})
+			guard := &installGuard{}
+			guard.Updater = contextUpdater{apply: func(ctx context.Context, onProgress func(fyneupdate.Progress)) {
+				if tc.installing {
+					onProgress(fyneupdate.Progress{Stage: fyneupdate.StageInstalling})
+				}
+				entered <- ctx
+				<-release
+			}}
+			go func() {
+				_, _ = guard.Apply(context.Background(), updates.Result{}, nil)
+			}()
+			ctx := <-entered
+
+			stopped := make(chan struct{})
+			go func() {
+				defer close(stopped)
+				guard.shutdown()
+			}()
+
+			select {
+			case <-stopped:
+				t.Fatal("shutdown returned while Apply was still running")
+			case <-time.After(50 * time.Millisecond):
+			}
+			if got := ctx.Err() != nil; got != tc.wantCanceled {
+				t.Fatalf("canceled = %v, want %v", got, tc.wantCanceled)
+			}
+
+			close(release)
+			select {
+			case <-stopped:
+			case <-time.After(5 * time.Second):
+				t.Fatal("shutdown did not return after Apply finished")
+			}
+			if _, err := guard.Apply(context.Background(), updates.Result{}, nil); !errors.Is(err, context.Canceled) {
+				t.Fatalf("Apply after shutdown = %v, want it refused", err)
+			}
+		})
 	}
 }
 
@@ -333,6 +428,8 @@ func TestLogUpdateOutcome(t *testing.T) {
 	}{
 		{name: "installed", want: []string{"update installed", "version=2.0.0", "path=/opt/app", "backup=/opt/app.old"}},
 		{name: "failed", err: errors.New("boom"), want: []string{"self-update failed", "error=boom", "path=/opt/app"}},
+		// With paths set the executable may have changed, canceled or not.
+		{name: "canceled after a change", err: context.Canceled, want: []string{"self-update failed", "path=/opt/app"}},
 	}
 
 	for _, tc := range tests {
@@ -345,5 +442,16 @@ func TestLogUpdateOutcome(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestLogUpdateOutcomeCanceled(t *testing.T) {
+	var buf bytes.Buffer
+
+	logUpdateOutcome(slog.New(slog.NewTextHandler(&buf, nil)), fyneupdate.Applied{},
+		&fyneupdate.Error{Summary: "Update canceled", Err: context.Canceled})
+
+	if got := buf.String(); !strings.Contains(got, "level=INFO") || !strings.Contains(got, "self-update canceled") {
+		t.Fatalf("log = %q, want an informational cancellation", got)
 	}
 }

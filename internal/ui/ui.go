@@ -282,6 +282,11 @@ func Run(
 	go ui.pollLoop()
 	fyApp.Run()
 	cancelStartup()
+	// Not every way to quit passes the quit guard (termination signals do not),
+	// so an update in progress is also waited for here.
+	if ui.installGuard != nil {
+		ui.installGuard.shutdown()
+	}
 	// The canvas keeps its last size after the window is gone, so the size
 	// is remembered on every exit path (window close, tray quit).
 	ui.persistWindowSize()

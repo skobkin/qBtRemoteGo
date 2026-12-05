@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -23,36 +24,119 @@ const (
 )
 
 // installGuard lets one update run at a time, as several update dialogs can be
-// open, and remembers that it is installing so the application does not quit
-// halfway through replacing its executable.
+// open, offers nothing more once one is installed, and keeps the application
+// from exiting halfway through replacing its executable.
 type installGuard struct {
 	fyneupdate.Updater
 
-	running    atomic.Bool
 	installing atomic.Bool
+	installed  atomic.Bool
+
+	mu sync.Mutex
+	// cancel stops the running Apply and done is closed once it returns; both
+	// are nil while none runs.
+	cancel context.CancelFunc
+	done   chan struct{}
+	// closed is set once the application is shutting down.
+	closed bool
+}
+
+// Check implements fyneupdate.Updater.
+func (g *installGuard) Check(ctx context.Context, result updates.Result) (string, error) {
+	if g.installed.Load() {
+		// The library would only find the backup and advise recovery.
+		return "", errUpdateInstalled()
+	}
+
+	return g.Updater.Check(ctx, result)
 }
 
 // Apply implements fyneupdate.Updater.
 func (g *installGuard) Apply(
 	ctx context.Context, result updates.Result, onProgress func(fyneupdate.Progress),
 ) (fyneupdate.Applied, error) {
-	if !g.running.CompareAndSwap(false, true) {
-		return fyneupdate.Applied{}, &fyneupdate.Error{
-			Summary:   "Another update attempt is still running; try again in a moment",
-			Retryable: true,
-		}
+	ctx, finish, err := g.begin(ctx)
+	if err != nil {
+		return fyneupdate.Applied{}, err
 	}
-	defer g.running.Store(false)
-	defer g.installing.Store(false)
+	defer finish()
 
-	return g.Updater.Apply(ctx, result, func(p fyneupdate.Progress) {
+	applied, err := g.Updater.Apply(ctx, result, func(p fyneupdate.Progress) {
 		if p.Stage == fyneupdate.StageInstalling {
-			g.installing.Store(true)
+			g.markInstalling()
 		}
 		if onProgress != nil {
 			onProgress(p)
 		}
 	})
+	if err == nil {
+		g.installed.Store(true)
+	}
+
+	return applied, err
+}
+
+// begin claims the single Apply slot. The returned function releases it.
+func (g *installGuard) begin(ctx context.Context) (context.Context, func(), error) {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	switch {
+	case g.closed:
+		return nil, nil, context.Canceled
+	case g.installed.Load():
+		return nil, nil, errUpdateInstalled()
+	case g.done != nil:
+		return nil, nil, &fyneupdate.Error{
+			Summary:   "Another update attempt is still running; try again in a moment",
+			Retryable: true,
+		}
+	}
+
+	ctx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
+	g.cancel, g.done = cancel, done
+
+	return ctx, func() {
+		cancel()
+
+		g.mu.Lock()
+		defer g.mu.Unlock()
+		g.installing.Store(false)
+		g.cancel, g.done = nil, nil
+		close(done)
+	}, nil
+}
+
+// markInstalling records that the executable is about to be replaced. During a
+// shutdown the run is already canceled, which the installer honors.
+func (g *installGuard) markInstalling() {
+	g.mu.Lock()
+	defer g.mu.Unlock()
+
+	if !g.closed {
+		g.installing.Store(true)
+	}
+}
+
+// shutdown cancels an update that is not installing yet, waits for the running
+// one to return, and refuses later ones.
+func (g *installGuard) shutdown() {
+	g.mu.Lock()
+	g.closed = true
+	if g.cancel != nil && !g.installing.Load() {
+		g.cancel()
+	}
+	done := g.done
+	g.mu.Unlock()
+
+	if done != nil {
+		<-done
+	}
+}
+
+func errUpdateInstalled() error {
+	return &fyneupdate.Error{Summary: "An update is already installed; restart the application to use it"}
 }
 
 // setupSelfUpdate builds the dialog's self-update options for this build.
@@ -137,6 +221,11 @@ func (a *application) waitSelfUpdate() {
 }
 
 func logUpdateOutcome(logger *slog.Logger, applied fyneupdate.Applied, err error) {
+	// A canceled run that may have changed the executable is still a failure.
+	if errors.Is(err, context.Canceled) && applied.Path == "" {
+		logger.Info("self-update canceled")
+		return
+	}
 	if err != nil {
 		// The paths are set only when the executable may have changed.
 		logger.Warn("self-update failed", "error", err, "path", applied.Path, "backup", applied.Backup)
