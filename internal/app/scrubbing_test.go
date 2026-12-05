@@ -2,6 +2,7 @@ package app
 
 import (
 	"context"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -80,6 +81,24 @@ func TestControllerScrubsStoredAndTypedCredentials(t *testing.T) {
 	}
 	if got := c.Secrets().Current().Scrub("demo"); got != "demo" {
 		t.Fatalf("the username must not be registered, got %q", got)
+	}
+}
+
+// Server preferences carry passwords of their own, which the server can quote
+// back.
+func TestControllerScrubsServerPreferencePasswords(t *testing.T) {
+	cfg := config.Default()
+	cfg.Connection.URL = echoServer(t)
+	cfg.Connection.AuthMethod = config.AuthMethodAPIKey
+	cfg.Connection.CredentialStorage = config.CredentialStoragePlaintext
+	cfg.Connection.APIKey = "qbt_APIKEYFIXTURE000000000000000" //nolint:gosec // fake credential
+	c := newTestController(t, cfg, (&fakeKeychain{}).store())
+
+	keys := []string{"web_ui_password", "proxy_password", "mail_notification_password", "dyndns_password"}
+	for index, key := range keys {
+		value := fmt.Sprintf("PREFFIXTURE%d", index)
+		err := c.ApplyPreferences(context.Background(), map[string]any{key: value})
+		assertRedacted(t, err, value)
 	}
 }
 

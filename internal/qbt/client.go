@@ -811,9 +811,11 @@ func (c *Client) ensureAuthenticated(ctx context.Context) error {
 
 	switch resp.StatusCode {
 	case http.StatusOK:
-		text := readLimitedResponseText(resp.Body, 2048)
+		// Read past the quoted length: errorText needs what follows the cut to
+		// recognize a secret that straddles it.
+		text := readLimitedResponseText(resp.Body, 2048+errorTextSlack)
 		if !strings.EqualFold(text, "ok.") && !strings.EqualFold(text, "ok") {
-			return fmt.Errorf("authentication failed: %s", c.scrub().Scrub(text))
+			return fmt.Errorf("authentication failed: %s", c.errorText(strings.NewReader(text), 2048))
 		}
 	case http.StatusNoContent:
 	default:

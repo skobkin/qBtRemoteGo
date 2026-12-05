@@ -529,6 +529,8 @@ func (c *Controller) FetchPreferences(ctx context.Context) (qbt.Preferences, err
 // ApplyPreferences sends changed server preferences. They are global: every
 // client of the server sees the change.
 func (c *Controller) ApplyPreferences(ctx context.Context, changes map[string]any) error {
+	// Registered first: the server may quote them back in an error.
+	c.registerPreferences(changes)
 	client, err := c.client()
 	if err != nil {
 		return err

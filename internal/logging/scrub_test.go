@@ -2,6 +2,7 @@ package logging
 
 import (
 	"bytes"
+	"encoding/json"
 	"errors"
 	"log/slog"
 	"os"
@@ -91,6 +92,17 @@ func TestScrubHandlerRedactsEveryPart(t *testing.T) {
 	}
 }
 
+// The text handler writes any slice of bytes as text, named types included.
+func TestScrubHandlerRedactsNamedByteSlices(t *testing.T) {
+	logger, buf := scrubTestLogger(fixtureRegistry().Current)
+
+	logger.Info("m", "body", json.RawMessage(`{"token":"`+logFixture+`"}`))
+
+	if !strings.Contains(buf.String(), "[REDACTED:fixture]") {
+		t.Fatalf("not scrubbed: %q", buf.String())
+	}
+}
+
 // Without a matching secret the output is exactly the text handler's.
 func TestScrubHandlerKeepsCleanRecordsUnchanged(t *testing.T) {
 	var missing *typedNilError
@@ -101,6 +113,7 @@ func TestScrubHandlerKeepsCleanRecordsUnchanged(t *testing.T) {
 			"slice", []string{"a", "b"},
 			"map", map[string]int{"k": 1},
 			"bytes", []byte("raw"),
+			"named_bytes", json.RawMessage("raw"),
 			"error", errors.New("boom"),
 			"nil", nil,
 			"typed_nil", missing,

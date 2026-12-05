@@ -82,6 +82,28 @@ func TestErrorsDoNotRepeatCredentials(t *testing.T) {
 	}
 }
 
+// A refused login can arrive with HTTP 200, so that body is quoted too.
+func TestRefusedLoginCutAtTheErrorLimitIsNotRepeated(t *testing.T) {
+	const password = "PASSWORDFIXTURE" //nolint:gosec // fake credential of the test server
+	registry := secretscrub.NewRegistry()
+	registry.Register(secretscrub.Secret{Name: "password", Value: password})
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		_, _ = io.WriteString(w, strings.Repeat("x", 2040)+password)
+	}))
+	t.Cleanup(server.Close)
+	client, err := NewClient(ClientConfig{URL: server.URL, Username: "demo", Password: password}, nil,
+		WithScrubber(registry.Current))
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	err = client.TestConnection(context.Background())
+
+	if err == nil || !strings.Contains(err.Error(), "authentication failed") || strings.Contains(err.Error(), "PASS") {
+		t.Fatalf("error = %v", err)
+	}
+}
+
 func TestCredentialCutAtTheErrorLimitIsNotRepeated(t *testing.T) {
 	const password = "PASSWORDFIXTURE" //nolint:gosec // fake credential of the test server
 	registry := secretscrub.NewRegistry()

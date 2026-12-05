@@ -139,7 +139,7 @@ func scrubAttr(scrubber *secretscrub.Scrubber, attr slog.Attr) slog.Attr {
 		}
 		// The text handler always quotes byte slices, which a string value
 		// would not reproduce, so a clean one is passed on as it is.
-		if data, ok := attr.Value.Any().([]byte); ok {
+		if data, ok := byteSlice(attr.Value.Any()); ok {
 			if scrubber.Contains(string(data)) {
 				attr.Value = slog.StringValue(scrubber.Scrub(string(data)))
 			}
@@ -150,6 +150,21 @@ func scrubAttr(scrubber *secretscrub.Scrubber, attr slog.Attr) slog.Attr {
 	}
 
 	return attr
+}
+
+// byteSlice returns the bytes of a value the text handler writes as a byte
+// slice: any slice of bytes, named types included, without a text form of its
+// own.
+func byteSlice(value any) ([]byte, bool) {
+	if _, ok := value.(encoding.TextMarshaler); ok {
+		return nil, false
+	}
+	kind := reflect.TypeOf(value)
+	if kind == nil || kind.Kind() != reflect.Slice || kind.Elem().Kind() != reflect.Uint8 {
+		return nil, false
+	}
+
+	return reflect.ValueOf(value).Bytes(), true
 }
 
 // renderText renders a value as slog.TextHandler does.

@@ -23,3 +23,18 @@ func (c *Controller) registerCredentials(creds credentials.Credentials) {
 func (c *Controller) registerSearchToken(token string) {
 	c.secrets.Register(secretscrub.Secret{Name: "magnetico-token", Value: token})
 }
+
+// preferencePasswords are the server preferences that hold passwords.
+var preferencePasswords = []string{
+	"web_ui_password", "proxy_password", "mail_notification_password", "dyndns_password",
+}
+
+// registerPreferences adds the passwords among changed server preferences to
+// the registry.
+func (c *Controller) registerPreferences(changes map[string]any) {
+	for _, key := range preferencePasswords {
+		if value, ok := changes[key].(string); ok {
+			c.secrets.Register(secretscrub.Secret{Name: key, Value: value})
+		}
+	}
+}
