@@ -5,6 +5,8 @@ import (
 	"fmt"
 	"log/slog"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"sync"
 
 	"fyne.io/fyne/v2"
@@ -21,16 +23,53 @@ import (
 const alreadyRunningMessage = "qBtRemoteGo is already running for this user.\nClose the existing instance before starting another copy."
 
 func main() {
-	if err := run(); err != nil {
+	// Resolved before anything can replace the binary: after an update the
+	// running file is no longer the one installed under its name.
+	executable, err := resolveExecutable()
+	if err != nil {
+		slog.Warn("resolve executable path; restart after an update is unavailable", "error", err)
+	}
+
+	restart, err := run(executable)
+	if err != nil {
 		slog.Error("run app", "error", err)
 		os.Exit(1)
 	}
+	// run has released the single-instance lock, so the new process can take it.
+	if restart {
+		if err := relaunch(executable, (*exec.Cmd).Start); err != nil {
+			slog.Error("restart after update", "error", err)
+			os.Exit(1)
+		}
+	}
 }
 
-func run() error {
+func resolveExecutable() (string, error) {
+	path, err := os.Executable()
+	if err != nil {
+		return "", err
+	}
+
+	return filepath.EvalSymlinks(path)
+}
+
+// relaunch starts executable without waiting for it. The startup arguments are
+// not repeated: they would add the same torrents again.
+func relaunch(executable string, start func(*exec.Cmd) error) error {
+	cmd := exec.Command(executable) // #nosec G204 -- restarting this very program
+	cmd.Stdout = os.Stdout
+	cmd.Stderr = os.Stderr
+	if err := start(cmd); err != nil {
+		return fmt.Errorf("start %s: %w", executable, err)
+	}
+
+	return nil
+}
+
+func run(executable string) (restart bool, err error) {
 	bootstrapLog, err := initBootstrapLogger()
 	if err != nil {
-		return err
+		return false, err
 	}
 	defer func() {
 		_ = bootstrapLog.Close()
@@ -54,19 +93,19 @@ func run() error {
 				if err := platform.ForwardActivation(appcore.ID, os.Args[1:]); err != nil {
 					showActivationFailureDialog(err)
 
-					return fmt.Errorf("forward activation: %w", err)
+					return false, fmt.Errorf("forward activation: %w", err)
 				}
 
-				return nil
+				return false, nil
 			}
 			showAlreadyRunningDialog(alreadyRunningMessage)
 
-			return fmt.Errorf("acquire instance lock: %w", err)
+			return false, fmt.Errorf("acquire instance lock: %w", err)
 		}
 		if errors.Is(err, platform.ErrInstanceLockUnsupported) {
 			slog.Warn("single-instance lock is not supported on this platform; continuing without lock", "error", err)
 		} else {
-			return fmt.Errorf("acquire instance lock: %w", err)
+			return false, fmt.Errorf("acquire instance lock: %w", err)
 		}
 	} else {
 		slog.Info("single-instance lock acquired", "app_id", appcore.ID)
@@ -88,7 +127,7 @@ func run() error {
 		activations <- batch
 	})
 	if err != nil {
-		return fmt.Errorf("start activation server: %w", err)
+		return false, fmt.Errorf("start activation server: %w", err)
 	}
 	defer func() {
 		if err := activationServer.Close(); err != nil {
@@ -96,11 +135,12 @@ func run() error {
 		}
 	}()
 
-	if err := ui.Run(initialInvocation, activations); err != nil {
-		return fmt.Errorf("run ui: %w", err)
+	restart, err = ui.Run(executable, initialInvocation, activations)
+	if err != nil {
+		return false, fmt.Errorf("run ui: %w", err)
 	}
 
-	return nil
+	return restart, nil
 }
 
 // initBootstrapLogger configures the global slog logger as early as possible

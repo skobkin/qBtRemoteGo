@@ -87,6 +87,11 @@ func (a *application) applyUpdateCheckSetting(enabled bool) {
 	if appcore.BuildVersion() == appcore.DevBuildVersion {
 		return
 	}
+	// Until the startup cleanup is over, finishStartup is yet to start the
+	// checks, following the saved config.
+	if !a.selfUpdateSettled() {
+		return
+	}
 	if enabled == a.updateChecker.Running() {
 		return
 	}
@@ -126,6 +131,7 @@ func (a *application) checkForUpdates() {
 	}
 	a.setUpdateItemDisabled(true)
 	go func() {
+		a.waitSelfUpdate()
 		result, err := a.updateChecker.CheckNow(context.Background())
 		fyne.Do(func() {
 			a.setUpdateItemDisabled(false)
@@ -171,6 +177,7 @@ func (a *application) showUpdateDialog(result updates.Result) {
 		},
 		// Markdown options stay zero: remote release-note images are not
 		// fetched.
+		SelfUpdate: a.selfUpdate,
 	})
 }
 

@@ -23,6 +23,8 @@ import (
 	"fyne.io/fyne/v2/widget"
 	"fyne.io/systray"
 
+	fyneupdate "github.com/skobkin/go4updates/ui/fyne/update"
+
 	appcore "github.com/skobkin/qbtremotego/internal/app"
 	"github.com/skobkin/qbtremotego/internal/config"
 	"github.com/skobkin/qbtremotego/internal/credentials"
@@ -71,6 +73,19 @@ type application struct {
 	// concurrent manual checks.
 	updateChecker   updateChecker
 	checkingUpdates atomic.Bool
+
+	// executable is the running binary's path, resolved at startup because an
+	// update moves it aside; empty when unknown.
+	executable string
+	// selfUpdate configures the update dialog's Update action.
+	selfUpdate fyneupdate.SelfUpdate
+	// installGuard is nil when this build or setup offers no self-update.
+	installGuard      *installGuard
+	cleanupSelfUpdate func(context.Context) error
+	// selfUpdateReady is closed once the startup cleanup is over.
+	selfUpdateReady chan struct{}
+	// restartRequested makes Run ask its caller to start the new version.
+	restartRequested atomic.Bool
 
 	list           *widget.List
 	listRows       []*torrentListRow
@@ -137,20 +152,28 @@ type trayState struct {
 	quitItem           *fyne.MenuItem
 }
 
-func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.InvocationBatch) error {
+// Run shows the application until it quits. executable is the running binary's
+// path, or empty when unknown. restart reports that an installed update asks for
+// that binary to be started again, which the caller must do after releasing the
+// single-instance lock.
+func Run(
+	executable string,
+	initialInvocation appcore.InvocationBatch,
+	activations <-chan appcore.InvocationBatch,
+) (restart bool, err error) {
 	paths, err := appcore.ResolvePaths()
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	cfg, err := config.Load(paths.ConfigFile)
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	logManager, err := logging.New(cfg.Logging)
 	if err != nil {
-		return err
+		return false, err
 	}
 	// One registry for the controller, which learns the credentials, and the
 	// logger, which must not write them.
@@ -163,7 +186,7 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 		slog.Warn("open log file at startup; continuing with stdout only", "error", cfgErr, "path", paths.LogFile)
 		fallback, lerr := logging.New(cfg.Logging)
 		if lerr != nil {
-			return fmt.Errorf("configure logger: %w (fallback: %w)", cfgErr, lerr)
+			return false, fmt.Errorf("configure logger: %w (fallback: %w)", cfgErr, lerr)
 		}
 		// The fallback became the default logger.
 		fallback.SetSecrets(secrets)
@@ -178,7 +201,7 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 	controller, err := appcore.NewController(paths.ConfigFile, logManager.Logger("controller"),
 		appcore.WithSecrets(secrets))
 	if err != nil {
-		return err
+		return false, err
 	}
 
 	fyApp := app.NewWithID(appcore.ID)
@@ -198,11 +221,15 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 		selection:    map[string]bool{},
 		detailsState: newTorrentDetailsState(),
 		rowTaps:      rowTapSequencer{interval: torrentDoubleTapInterval},
+		executable:   executable,
+
+		selfUpdateReady: make(chan struct{}),
 	}
 	ui.windowVisible.Store(true)
 	ui.notifier = newNotifier(ui.logger)
 
 	ui.setupUpdateChecker()
+	ui.setupSelfUpdate()
 
 	ui.buildMainWindow()
 	ui.configureTray()
@@ -245,9 +272,16 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 		}
 	}()
 
-	ui.startUpdateChecks()
+	// A running event loop is the sign of a healthy start that retiring the
+	// previous version waits for; update checks begin after that.
+	startupCtx, cancelStartup := context.WithCancel(context.Background())
+	defer cancelStartup()
+	fyApp.Lifecycle().SetOnStarted(func() {
+		go ui.finishStartup(startupCtx, cleanupRetryDelay)
+	})
 	go ui.pollLoop()
 	fyApp.Run()
+	cancelStartup()
 	// The canvas keeps its last size after the window is gone, so the size
 	// is remembered on every exit path (window close, tray quit).
 	ui.persistWindowSize()
@@ -256,7 +290,7 @@ func Run(initialInvocation appcore.InvocationBatch, activations <-chan appcore.I
 	}
 	_ = logManager.Close()
 
-	return nil
+	return ui.restartRequested.Load(), nil
 }
 
 func (a *application) buildMainWindow() {
@@ -330,6 +364,7 @@ func (a *application) buildMainWindow() {
 
 func (a *application) bindCloseBehavior() {
 	if !a.trayAvailable {
+		a.window.SetCloseIntercept(a.closeMainWindow)
 		return
 	}
 	a.window.SetCloseIntercept(a.hideMainWindow)
@@ -397,9 +432,7 @@ func (a *application) configureTray() {
 		updateItem: fyne.NewMenuItem("Check for updates…", func() {
 			fyne.Do(a.checkForUpdates)
 		}),
-		quitItem: fyne.NewMenuItem("Quit application", func() {
-			a.fyApp.Quit()
-		}),
+		quitItem: a.newTrayQuitItem(),
 	}
 	a.trayState.speedItem.Disabled = true
 	desk.SetSystemTrayIcon(resources.TrayIcon())
