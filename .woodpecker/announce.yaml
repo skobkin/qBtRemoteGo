@@ -34,5 +34,5 @@ steps:
       token:
         from_secret: INSTANCE_TOKEN
       # The instance's own limit applies too, if it is lower.
-      max_chars: 5000
+      max_chars: 2500
       hashtags: "#qBtRemoteGo #qBittorrent #torrent #GUI #remote #client #Go #release #update"
