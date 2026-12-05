@@ -1020,15 +1020,18 @@ func TestRememberSavePathDoesNotRevertConcurrentSettingsSave(t *testing.T) {
 		func(service, user string) error { return nil },
 	))
 
-	settingsDone := make(chan error, 1)
+	// Completion is signaled by closing the channel, so the workers and the
+	// main goroutine all observe it; settingsErr is safe to read afterwards.
+	var settingsErr error
+	settingsDone := make(chan struct{})
 	go func() {
+		defer close(settingsDone)
 		updated := controller.Config()
 		updated.Connection.URL = "https://new.example.invalid"
-		_, err := controller.SaveSettings(context.Background(), updated, credentials.Credentials{
+		_, settingsErr = controller.SaveSettings(context.Background(), updated, credentials.Credentials{
 			Username: "demo",
 			Password: "secret",
 		}, CredentialFallbackUnspecified)
-		settingsDone <- err
 	}()
 
 	// Hammer rememberSavePath for the whole duration of the settings save so
@@ -1050,12 +1053,9 @@ func TestRememberSavePathDoesNotRevertConcurrentSettingsSave(t *testing.T) {
 		}(worker)
 	}
 
-	err := <-settingsDone
-	// The buffered send was consumed above; close the channel so every worker
-	// observes the completion instead of racing main for the single value.
-	close(settingsDone)
-	if err != nil {
-		t.Fatalf("save settings: %v", err)
+	<-settingsDone
+	if settingsErr != nil {
+		t.Fatalf("save settings: %v", settingsErr)
 	}
 	wg.Wait()
 
