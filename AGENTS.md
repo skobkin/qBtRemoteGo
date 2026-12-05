@@ -10,10 +10,12 @@
 - `internal/resources/assets`: packaged SVG assets used by the GUI and release icon generation.
 - `docs/qbittorrent/`: cached qBittorrent WebAPI reference (OpenAPI, derived from the qBittorrent source of the named release; the source wins over the official wiki). Consult it before changing `internal/qbt`, and update it when the client starts using new endpoints or keys.
 - `.golangci.yml`, `.goreleaser.yml`, `.woodpecker/ci.yaml`, `.woodpecker/announce.yaml`, and `docs/windows.md`: CI/release files that should stay aligned with code and asset changes.
+- Self-update in released binaries depends on `.goreleaser.yml`: the archive `name_template`, the binary name (`app.ExecutableName`) and `checksums.txt`. Changing any of them breaks updating from already installed versions.
 - `.woodpecker/announce.yaml` posts every tagged release to the Fediverse once the `ci` workflow succeeds, using the `skobkin/woodpecker-mastodon-post` plugin; `max_chars` in it sets the post length limit. Its secrets `INSTANCE_BASE_URL` (`https://host[:port]`, or `off` to disable posting) and `INSTANCE_TOKEN` (scope `write:statuses`) must stay available to the `tag` event: a missing one stops the whole tag pipeline, release included.
 
 ## Build, Test, and Development Commands
 - `go build ./...`: build all packages and the GUI binary.
+- The `no_selfupdate` build tag removes self-update for package-manager builds: the only imports of `go4updates/selfupdate` live in `internal/ui/selfupdate_enabled.go`, with the stub in `selfupdate_disabled.go`. CI also vets that variant.
 - `go run ./cmd/qbtremotego`: start the desktop app.
 - `go test ./...`: run unit tests.
 - `go vet ./...`: run baseline static checks used by CI.

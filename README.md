@@ -24,6 +24,17 @@ Check the [Releases](https://git.skobk.in/skobkin/qBtRemoteGo/releases) section 
 > [!NOTE]
 > Releases are hosted on my private [Forgejo](https://en.wikipedia.org/wiki/Forgejo) instance.
 
+## Updates
+
+Release builds check for new versions on startup and periodically (*Settings → Application*), and
+on demand from the tray menu. The update dialog can install the new version itself: it downloads
+the release archive, verifies its SHA-256 checksum, replaces the program file and offers to
+restart.
+
+- The program's directory must be writable by your user, otherwise the *Update* action is disabled.
+- The previous version is kept next to it as `<program>.go4updates.old` until the next start.
+- Packagers can build without self-update: `go build -tags no_selfupdate ./cmd/qbtremotego`.
+
 ## Connection & authentication
 
 Two authentication methods, selected in *Settings → Connection* (API key is the default):
