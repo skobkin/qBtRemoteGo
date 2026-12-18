@@ -129,10 +129,10 @@ func (a *application) openRenameContentDialog(target contentRenameTarget) {
 
 // confirmRenameContent validates the entered name and runs the rename.
 func (a *application) confirmRenameContent(target contentRenameTarget, name string) {
-	// The user may have switched to another torrent while the dialog was open.
-	if a.activeDetailsHash() != target.hash {
-		return
-	}
+	// No focus check here: the request goes to target.hash, the torrent the user
+	// opened the dialog for, and finishRenameContent skips the view updates when
+	// another torrent is focused by then. Dropping the confirmed rename silently
+	// would be worse.
 	newPath, err := contentRenamePath(target.oldPath, name)
 	if err != nil {
 		dialog.ShowError(fmt.Errorf("rename %s: %w", target.kind(), err), a.window)
@@ -162,6 +162,11 @@ func (a *application) finishRenameContent(target contentRenameTarget, newPath st
 		// Always shown, even if the user moved to another torrent meanwhile:
 		// the request was theirs and it failed.
 		dialog.ShowError(fmt.Errorf("rename %s: %w", target.kind(), err), a.window)
+		// A timeout or a transport error does not prove the server ignored the
+		// request, so show what it has now instead of a possibly stale tree.
+		if a.activeDetailsHash() == target.hash {
+			a.refreshActiveDetails()
+		}
 
 		return
 	}

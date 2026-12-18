@@ -149,10 +149,15 @@ func TestNewContentRenameTarget(t *testing.T) {
 		})
 	}
 
-	// A file keeps the server's exact string even when the tree path is cleaned.
-	odd := buildContentTree([]qbt.TorrentFile{{Name: "dir/ a.bin ", Size: 1}}).root.children[0].children[0]
-	if got := newContentRenameTarget("h", odd); got.oldPath != "dir/ a.bin " {
-		t.Fatalf("expected exact server name, got %q", got.oldPath)
+	// A file keeps the server's exact string even when the tree path is cleaned:
+	// buildContentTree trims the leading slash, so node.path differs from it.
+	const serverName = "/dir/ a.bin "
+	odd := buildContentTree([]qbt.TorrentFile{{Name: serverName, Size: 1}}).root.children[0].children[0]
+	if odd.path == serverName {
+		t.Fatalf("test needs a name the tree cleans, got path %q", odd.path)
+	}
+	if got := newContentRenameTarget("h", odd); got.oldPath != serverName {
+		t.Fatalf("expected exact server name %q, got %q", serverName, got.oldPath)
 	}
 }
 
