@@ -10,8 +10,6 @@ import (
 	"time"
 
 	"fyne.io/fyne/v2"
-	"fyne.io/fyne/v2/dialog"
-	"fyne.io/fyne/v2/widget"
 )
 
 // contentRenameRefetchDelay is how long after a successful rename the content
@@ -104,53 +102,44 @@ func remapContentExpanded(expanded map[string]bool, oldPath, newPath string) {
 }
 
 // openRenameContentDialog asks for a new name and renames the content item.
+// The dialog stays open with the server's error when the rename is rejected.
 func (a *application) openRenameContentDialog(target contentRenameTarget) {
 	if target.hash == "" || a.activeDetailsHash() != target.hash {
 		return
 	}
 
-	nameEntry := widget.NewEntry()
-	nameEntry.SetText(target.name)
-	content := widget.NewForm(widget.NewFormItem("Name", nameEntry))
+	// No focus check on confirm: the request goes to target.hash, the torrent the
+	// user opened the dialog for, and finishRenameContent skips the view updates
+	// when another torrent is focused by then.
+	newRenameDialog(a.window, renameDialogSpec{
+		title:   "Rename " + target.kind(),
+		initial: target.name,
+		failure: "rename " + target.kind(),
+		validate: func(name string) error {
+			_, err := contentRenamePath(target.oldPath, name)
 
-	renameDialog := dialog.NewCustomConfirm("Rename "+target.kind(), "Rename", "Cancel", content, func(ok bool) {
-		if !ok {
-			return
-		}
-		a.confirmRenameContent(target, nameEntry.Text)
-	}, a.window)
-	nameEntry.OnSubmitted = func(string) {
-		renameDialog.Confirm()
-	}
-	renameDialog.Resize(relativeDialogSize(a.window.Canvas().Size(), renameDialog.MinSize(), 0.5))
-	renameDialog.Show()
-	a.window.Canvas().Focus(nameEntry)
-}
+			return err
+		},
+		submit: func(name string) error {
+			newPath, err := contentRenamePath(target.oldPath, name)
+			if err != nil {
+				return err
+			}
+			ctx, cancel := context.WithTimeout(context.Background(), detailsLoadTimeout)
+			defer cancel()
 
-// confirmRenameContent validates the entered name and runs the rename.
-func (a *application) confirmRenameContent(target contentRenameTarget, name string) {
-	// No focus check here: the request goes to target.hash, the torrent the user
-	// opened the dialog for, and finishRenameContent skips the view updates when
-	// another torrent is focused by then. Dropping the confirmed rename silently
-	// would be worse.
-	newPath, err := contentRenamePath(target.oldPath, name)
-	if err != nil {
-		dialog.ShowError(fmt.Errorf("rename %s: %w", target.kind(), err), a.window)
-
-		return
-	}
-
-	go func() {
-		ctx, cancel := context.WithTimeout(context.Background(), detailsLoadTimeout)
-		defer cancel()
-		err := a.controller.RenameTorrentContent(ctx, target.hash, target.oldPath, newPath, target.isDir)
-		fyne.Do(func() {
+			return a.controller.RenameTorrentContent(ctx, target.hash, target.oldPath, newPath, target.isDir)
+		},
+		done: func(name string, err error) {
+			// The name was validated before submit, so the error cannot happen here.
+			newPath, _ := contentRenamePath(target.oldPath, name)
 			a.finishRenameContent(target, newPath, err)
-		})
-	}()
+		},
+	}).show()
 }
 
 // finishRenameContent runs on the UI thread once the rename request returned.
+// A failure is shown by the rename dialog, which stays open.
 func (a *application) finishRenameContent(target contentRenameTarget, newPath string, err error) {
 	if err != nil {
 		slog.Warn("rename torrent content failed",
@@ -159,9 +148,6 @@ func (a *application) finishRenameContent(target contentRenameTarget, newPath st
 			"new_path", newPath,
 			"error", err,
 		)
-		// Always shown, even if the user moved to another torrent meanwhile:
-		// the request was theirs and it failed.
-		dialog.ShowError(fmt.Errorf("rename %s: %w", target.kind(), err), a.window)
 		// A timeout or a transport error does not prove the server ignored the
 		// request, so show what it has now instead of a possibly stale tree.
 		if a.activeDetailsHash() == target.hash {

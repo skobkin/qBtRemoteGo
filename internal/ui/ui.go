@@ -1812,28 +1812,19 @@ func (a *application) openRenameTorrentDialog() {
 	}
 
 	hash := torrent.Hash
-	nameEntry := widget.NewEntry()
-	nameEntry.SetText(torrent.Name)
-
-	content := widget.NewForm(widget.NewFormItem("Name", nameEntry))
-	renameDialog := dialog.NewCustomConfirm("Rename torrent", "Rename", "Cancel", content, func(ok bool) {
-		if !ok {
-			return
-		}
-		name := nameEntry.Text
-		go func() {
-			err := a.controller.RenameTorrent(context.Background(), hash, name)
-			fyne.Do(func() {
-				if err != nil {
-					dialog.ShowError(fmt.Errorf("rename torrent: %w", err), a.window)
-					return
-				}
+	newRenameDialog(a.window, renameDialogSpec{
+		title:   "Rename torrent",
+		initial: torrent.Name,
+		failure: "rename torrent",
+		submit: func(name string) error {
+			return a.controller.RenameTorrent(context.Background(), hash, name)
+		},
+		done: func(_ string, err error) {
+			if err == nil {
 				a.refreshNow()
-			})
-		}()
-	}, a.window)
-	renameDialog.Resize(relativeDialogSize(a.window.Canvas().Size(), renameDialog.MinSize(), 0.5))
-	renameDialog.Show()
+			}
+		},
+	}).show()
 }
 
 func relativeDialogSize(parent fyne.Size, min fyne.Size, widthRatio float32) fyne.Size {
