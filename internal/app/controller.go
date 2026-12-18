@@ -621,6 +621,32 @@ func (c *Controller) RenameTorrent(ctx context.Context, hash string, name string
 	return client.Rename(ctx, hash, name)
 }
 
+// RenameTorrentContent renames a file or folder inside a torrent. The paths are
+// relative to the torrent root and are sent unmodified: oldPath must match the
+// server's path exactly, and spaces can be part of a legal name.
+func (c *Controller) RenameTorrentContent(ctx context.Context, hash, oldPath, newPath string, isDir bool) error {
+	if strings.TrimSpace(hash) == "" {
+		return errors.New("torrent hash is required")
+	}
+	if strings.TrimSpace(oldPath) == "" {
+		return errors.New("old path is required")
+	}
+	if strings.TrimSpace(newPath) == "" {
+		return errors.New("new path is required")
+	}
+
+	client, err := c.client()
+	if err != nil {
+		return err
+	}
+
+	if isDir {
+		return client.RenameFolder(ctx, hash, oldPath, newPath)
+	}
+
+	return client.RenameFile(ctx, hash, oldPath, newPath)
+}
+
 func (c *Controller) DeleteTorrents(ctx context.Context, hashes []string, deleteFiles bool) error {
 	client, err := c.client()
 	if err != nil {

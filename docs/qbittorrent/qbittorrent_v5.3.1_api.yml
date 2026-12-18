@@ -509,6 +509,58 @@ paths:
         "404": {description: Torrent not found.}
         "409": {description: Empty/incorrect name.}
 
+  /torrents/renameFile:
+    post:
+      tags: [torrents]
+      summary: Rename a file inside a torrent
+      description: |
+        POST only. Both paths are relative to the torrent root and `/`-separated. `oldPath` must
+        match the server's path exactly (case-sensitive, no trimming). The rename is applied
+        asynchronously: a 200 only means it was accepted, and the new path shows up in
+        `torrents/files` once libtorrent has done the work.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [hash, oldPath, newPath]
+              properties:
+                hash: {type: string}
+                oldPath: {type: string, description: "Current file path, relative to the torrent root."}
+                newPath: {type: string, description: "New file path, relative to the torrent root."}
+      responses:
+        "200": {description: Rename accepted.}
+        "400": {description: A required parameter is missing (the message lists them).}
+        "404": {description: Torrent not found.}
+        "409": {description: "The last segment of newPath is not a valid file name, the paths are invalid or absolute, the target already exists, or oldPath does not exist. The reason is in the response body."}
+
+  /torrents/renameFolder:
+    post:
+      tags: [torrents]
+      summary: Rename a folder inside a torrent
+      description: |
+        POST only. Both paths are relative to the torrent root and `/`-separated. `oldPath` must
+        match the server's path exactly (case-sensitive, no trimming). The rename is applied
+        asynchronously: a 200 only means it was accepted, and the new path shows up in
+        `torrents/files` once libtorrent has done the work.
+      requestBody:
+        required: true
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              required: [hash, oldPath, newPath]
+              properties:
+                hash: {type: string}
+                oldPath: {type: string, description: "Current folder path, relative to the torrent root."}
+                newPath: {type: string, description: "New folder path, relative to the torrent root."}
+      responses:
+        "200": {description: Rename accepted.}
+        "400": {description: A required parameter is missing (the message lists them).}
+        "404": {description: Torrent not found.}
+        "409": {description: "The last segment of newPath is not a valid folder name, the paths are invalid or absolute, the target already exists, or oldPath does not exist. The reason is in the response body."}
+
 components:
   securitySchemes:
     cookieSession:

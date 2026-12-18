@@ -1116,6 +1116,139 @@ func TestRenamePostsHashAndName(t *testing.T) {
 	}
 }
 
+func TestRenameFilePostsPaths(t *testing.T) {
+	testRenameContentPostsPaths(t, "/api/v2/torrents/renameFile", func(ctx context.Context, c *Client, oldPath, newPath string) error {
+		return c.RenameFile(ctx, "a", oldPath, newPath)
+	})
+}
+
+func TestRenameFolderPostsPaths(t *testing.T) {
+	testRenameContentPostsPaths(t, "/api/v2/torrents/renameFolder", func(ctx context.Context, c *Client, oldPath, newPath string) error {
+		return c.RenameFolder(ctx, "a", oldPath, newPath)
+	})
+}
+
+func testRenameContentPostsPaths(t *testing.T, wantEndpoint string, call func(context.Context, *Client, string, string) error) {
+	t.Helper()
+
+	// Surrounding spaces must reach the server untouched.
+	const (
+		oldPath = " Season 1/old name "
+		newPath = "Season 1/new name"
+	)
+
+	var (
+		contentType string
+		payload     string
+	)
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/api/v2/auth/login":
+			_, _ = io.WriteString(w, "Ok.")
+		case wantEndpoint:
+			if r.Method != http.MethodPost {
+				t.Fatalf("unexpected method: %s", r.Method)
+			}
+			contentType = r.Header.Get("Content-Type")
+			data, _ := io.ReadAll(r.Body)
+			payload = string(data)
+			w.WriteHeader(http.StatusOK)
+		default:
+			t.Fatalf("unexpected path: %s", r.URL.Path)
+		}
+	}))
+	defer server.Close()
+
+	client, err := NewClient(ClientConfig{
+		URL:      server.URL,
+		Username: "user",
+		Password: "pass",
+	}, slog.Default())
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if err := call(context.Background(), client, oldPath, newPath); err != nil {
+		t.Fatalf("rename: %v", err)
+	}
+	if contentType != "application/x-www-form-urlencoded" {
+		t.Fatalf("unexpected content type: %q", contentType)
+	}
+	values, err := url.ParseQuery(payload)
+	if err != nil {
+		t.Fatalf("parse payload: %v", err)
+	}
+	if got := values.Get("hash"); got != "a" {
+		t.Fatalf("unexpected hash: %q", got)
+	}
+	if got := values.Get("oldPath"); got != oldPath {
+		t.Fatalf("unexpected oldPath: %q", got)
+	}
+	if got := values.Get("newPath"); got != newPath {
+		t.Fatalf("unexpected newPath: %q", got)
+	}
+}
+
+func TestRenameContentConflictReportsServerMessage(t *testing.T) {
+	tests := []struct {
+		name     string
+		endpoint string
+		message  string
+		call     func(context.Context, *Client) error
+	}{
+		{
+			name:     "file",
+			endpoint: "/api/v2/torrents/renameFile",
+			message:  "The file already exists: 'b.mkv'.",
+			call: func(ctx context.Context, c *Client) error {
+				return c.RenameFile(ctx, "a", "a.mkv", "b.mkv")
+			},
+		},
+		{
+			name:     "folder",
+			endpoint: "/api/v2/torrents/renameFolder",
+			message:  "The folder already exists: 'Extras'.",
+			call: func(ctx context.Context, c *Client) error {
+				return c.RenameFolder(ctx, "a", "Bonus", "Extras")
+			},
+		},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					_, _ = io.WriteString(w, "Ok.")
+				case tt.endpoint:
+					w.WriteHeader(http.StatusConflict)
+					_, _ = io.WriteString(w, tt.message)
+				default:
+					t.Fatalf("unexpected path: %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			client, err := NewClient(ClientConfig{
+				URL:      server.URL,
+				Username: "user",
+				Password: "pass",
+			}, slog.Default())
+			if err != nil {
+				t.Fatalf("new client: %v", err)
+			}
+
+			err = tt.call(context.Background(), client)
+			if err == nil {
+				t.Fatal("expected error")
+			}
+			if !strings.Contains(err.Error(), tt.message) || !strings.Contains(err.Error(), "409") {
+				t.Fatalf("error should carry the status and server message: %v", err)
+			}
+		})
+	}
+}
+
 func testHashesAction(t *testing.T, wantPath string, action func(context.Context, *Client, []string) error) url.Values {
 	t.Helper()
 

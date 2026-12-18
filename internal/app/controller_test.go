@@ -263,6 +263,111 @@ func TestRenameTorrentRejectsBlankName(t *testing.T) {
 	}
 }
 
+func TestRenameTorrentContentRejectsBlankArguments(t *testing.T) {
+	controller := newTestController(t, config.Default(), credentials.NewStoreForTests(
+		func(service, user string) (string, error) { return "", nil },
+		func(service, user, password string) error { return nil },
+		func(service, user string) error { return nil },
+	))
+
+	tests := []struct {
+		name                   string
+		hash, oldPath, newPath string
+		want                   string
+	}{
+		{"blank hash", " ", "a.mkv", "b.mkv", "torrent hash is required"},
+		{"blank old path", "a", " \t ", "b.mkv", "old path is required"},
+		{"blank new path", "a", "a.mkv", " \t ", "new path is required"},
+	}
+	for _, tt := range tests {
+		for _, isDir := range []bool{false, true} {
+			t.Run(fmt.Sprintf("%s dir=%t", tt.name, isDir), func(t *testing.T) {
+				err := controller.RenameTorrentContent(context.Background(), tt.hash, tt.oldPath, tt.newPath, isDir)
+				if err == nil {
+					t.Fatal("expected error")
+				}
+				if got := err.Error(); got != tt.want {
+					t.Fatalf("unexpected error: %q", got)
+				}
+			})
+		}
+	}
+}
+
+func TestRenameTorrentContentSendsPathsUnmodified(t *testing.T) {
+	tests := []struct {
+		name         string
+		isDir        bool
+		wantEndpoint string
+	}{
+		{"file", false, "/api/v2/torrents/renameFile"},
+		{"folder", true, "/api/v2/torrents/renameFolder"},
+	}
+
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			var got url.Values
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				switch r.URL.Path {
+				case "/api/v2/auth/login":
+					_, _ = io.WriteString(w, "Ok.")
+				case tt.wantEndpoint:
+					if r.Method != http.MethodPost {
+						t.Fatalf("unexpected method: %s", r.Method)
+					}
+					data, _ := io.ReadAll(r.Body)
+					got, _ = url.ParseQuery(string(data))
+					w.WriteHeader(http.StatusOK)
+				default:
+					t.Fatalf("unexpected path: %s", r.URL.Path)
+				}
+			}))
+			defer server.Close()
+
+			cfg := config.Default()
+			cfg.Connection.URL = server.URL
+			cfg.Connection.AuthMethod = config.AuthMethodPassword
+
+			path := filepath.Join(t.TempDir(), "config.json")
+			if err := config.Save(path, cfg); err != nil {
+				t.Fatalf("save config: %v", err)
+			}
+
+			store := credentials.NewStoreForTests(
+				func(service, user string) (string, error) { return "", nil },
+				func(service, user, password string) error { return nil },
+				func(service, user string) error { return nil },
+			)
+
+			controller, err := newController(path, slog.New(slog.NewTextHandler(io.Discard, nil)), store)
+			if err != nil {
+				t.Fatalf("new controller: %v", err)
+			}
+			controller.platform = nil
+
+			const (
+				oldPath = " Season 1/old name "
+				newPath = "Season 1/new name"
+			)
+			if err := controller.RenameTorrentContent(context.Background(), "abc123", oldPath, newPath, tt.isDir); err != nil {
+				t.Fatalf("unexpected error: %v", err)
+			}
+			if got == nil {
+				t.Fatal("rename endpoint was not called")
+			}
+			if v := got.Get("hash"); v != "abc123" {
+				t.Fatalf("unexpected hash: %q", v)
+			}
+			if v := got.Get("oldPath"); v != oldPath {
+				t.Fatalf("oldPath was modified: %q", v)
+			}
+			if v := got.Get("newPath"); v != newPath {
+				t.Fatalf("unexpected newPath: %q", v)
+			}
+		})
+	}
+}
+
 func TestNewControllerMigratesLegacyPlaintextCredentials(t *testing.T) {
 	dir := t.TempDir()
 	path := filepath.Join(dir, "config.json")

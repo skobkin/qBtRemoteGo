@@ -597,6 +597,27 @@ func (c *Client) Rename(ctx context.Context, hash string, name string) error {
 	})
 }
 
+// RenameFile renames one file of a torrent. Both paths are relative to the
+// torrent root and use "/" separators; oldPath must match the server's path
+// exactly. The server applies the rename asynchronously.
+func (c *Client) RenameFile(ctx context.Context, hash, oldPath, newPath string) error {
+	return c.postForm(ctx, "torrents/renameFile", url.Values{
+		"hash":    []string{hash},
+		"oldPath": []string{oldPath},
+		"newPath": []string{newPath},
+	})
+}
+
+// RenameFolder renames one folder of a torrent, with the same path rules as
+// RenameFile.
+func (c *Client) RenameFolder(ctx context.Context, hash, oldPath, newPath string) error {
+	return c.postForm(ctx, "torrents/renameFolder", url.Values{
+		"hash":    []string{hash},
+		"oldPath": []string{oldPath},
+		"newPath": []string{newPath},
+	})
+}
+
 func (c *Client) Delete(ctx context.Context, hashes []string, deleteFiles bool) error {
 	return c.postHashes(ctx, "torrents/delete", hashes, map[string]string{
 		"deleteFiles": strconv.FormatBool(deleteFiles),
