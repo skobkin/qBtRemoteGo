@@ -96,16 +96,22 @@ type detailsContentRow struct {
 	hoverBG *canvas.Rectangle
 	// nameCell is the name column: the expander toggle plus the name label,
 	// indented by tree depth.
-	nameCell      *fyne.Container
-	checkbox      *triStateCheck
-	expander      *contentExpanderToggle
-	name          *hoverLabel
-	size          *hoverLabel
-	progress      *widget.ProgressBar
-	priority      *hoverLabel
-	remaining     *hoverLabel
-	availability  *hoverLabel
-	current       *contentVisibleRow
+	nameCell     *fyne.Container
+	checkbox     *triStateCheck
+	expander     *contentExpanderToggle
+	name         *hoverLabel
+	size         *hoverLabel
+	progress     *widget.ProgressBar
+	priority     *hoverLabel
+	remaining    *hoverLabel
+	availability *hoverLabel
+	current      *contentVisibleRow
+	// id is the list index of the row, set by the list's update callback.
+	id widget.ListItemID
+	// selectRow selects a list row; the row forwards taps to it because
+	// implementing SecondaryTappable makes the row the hit object instead of
+	// the list's internal item.
+	selectRow     func(widget.ListItemID)
 	hovered       bool
 	hoverTimer    *time.Timer
 	hoverOutDelay time.Duration
@@ -128,12 +134,19 @@ func newDetailsContentTabView(app *application) *detailsContentTabView {
 	v.header = newDetailsContentHeader()
 	v.list = widget.NewList(
 		func() int { return len(v.rows) },
-		func() fyne.CanvasObject { return newDetailsContentRow(app) },
+		func() fyne.CanvasObject {
+			row := newDetailsContentRow(app)
+			row.selectRow = func(id widget.ListItemID) { v.list.Select(id) }
+
+			return row
+		},
 		func(id widget.ListItemID, item fyne.CanvasObject) {
 			if id < 0 || id >= len(v.rows) {
 				return
 			}
-			item.(*detailsContentRow).SetRow(v.rows[id])
+			row := item.(*detailsContentRow)
+			row.id = id
+			row.SetRow(v.rows[id])
 		},
 	)
 	v.list.HideSeparators = true
@@ -487,6 +500,42 @@ func (r *detailsContentRow) MouseOut() {
 
 func (r *detailsContentRow) CreateRenderer() fyne.WidgetRenderer {
 	return widget.NewSimpleRenderer(r.root)
+}
+
+// Tapped keeps left-click selection working: as a SecondaryTappable the row
+// catches taps that would otherwise reach the list's own item.
+func (r *detailsContentRow) Tapped(*fyne.PointEvent) {
+	if r.selectRow != nil {
+		r.selectRow(r.id)
+	}
+}
+
+// TappedSecondary opens the row's context menu. Right-clicks on the name, size,
+// priority, remaining and availability cells and on the progress bar fall
+// through to the row. The checkbox and the expander chevron are Tappable
+// themselves and catch the event, so they show no menu; that is acceptable for
+// such small controls.
+func (r *detailsContentRow) TappedSecondary(event *fyne.PointEvent) {
+	if r.current == nil || r.current.node == nil || r.app == nil || r.app.window == nil {
+		return
+	}
+	hash := r.app.activeDetailsHash()
+	if hash == "" {
+		return
+	}
+	// Select the row so it is clear what the menu acts on.
+	if r.selectRow != nil {
+		r.selectRow(r.id)
+	}
+	// Capture plain values now: rows and nodes are rebuilt on every refresh.
+	target := newContentRenameTarget(hash, r.current.node)
+	app := r.app
+	menu := fyne.NewMenu("",
+		fyne.NewMenuItem("Rename", func() {
+			app.openRenameContentDialog(target)
+		}),
+	)
+	widget.ShowPopUpMenuAtPosition(menu, app.window.Canvas(), event.AbsolutePosition)
 }
 
 func (r *detailsContentRow) SetRow(row *contentVisibleRow) {
