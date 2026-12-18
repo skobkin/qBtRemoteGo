@@ -515,7 +515,8 @@ paths:
       summary: Rename a file inside a torrent
       description: |
         POST only. Both paths are relative to the torrent root and `/`-separated. `oldPath` must
-        match the server's path exactly (case-sensitive, no trimming). The rename is applied
+        match a path of the torrent after `QDir::cleanPath` normalisation (whitespace is not
+        trimmed); the comparison is case-sensitive except on Windows servers. The rename is applied
         asynchronously: a 200 only means it was accepted, and the new path shows up in
         `torrents/files` once libtorrent has done the work.
       requestBody:
@@ -541,7 +542,8 @@ paths:
       summary: Rename a folder inside a torrent
       description: |
         POST only. Both paths are relative to the torrent root and `/`-separated. `oldPath` must
-        match the server's path exactly (case-sensitive, no trimming). The rename is applied
+        match a path of the torrent after `QDir::cleanPath` normalisation (whitespace is not
+        trimmed); the comparison is case-sensitive except on Windows servers. The rename is applied
         asynchronously: a 200 only means it was accepted, and the new path shows up in
         `torrents/files` once libtorrent has done the work.
       requestBody:
