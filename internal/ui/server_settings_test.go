@@ -72,8 +72,8 @@ func (b *fakePrefsBackend) FetchPreferences(context.Context) (qbt.Preferences, e
 	return prefs, err
 }
 
-func (b *fakePrefsBackend) SuggestDirectories(context.Context, string) ([]string, error) {
-	return nil, nil
+func (b *fakePrefsBackend) SuggestDirectories(context.Context, string) ([]string, bool, error) {
+	return nil, false, nil
 }
 
 func (b *fakePrefsBackend) ApplyPreferences(_ context.Context, changes map[string]any) error {

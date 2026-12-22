@@ -628,17 +628,18 @@ func (c *Client) Delete(ctx context.Context, hashes []string, deleteFiles bool) 
 // server (yet).
 var ErrDirectoryNotExist = errors.New("directory does not exist")
 
-// DirectorySuggestions lists the server directories matching the typed path.
-// When the path itself is not a directory there, it returns the matches along
-// with ErrDirectoryNotExist. A relative path gets neither: the server lists
-// absolute ones only.
-func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]string, error) {
+// DirectorySuggestions lists the server directories matching the typed path, in
+// one request unless the parent is missing. unconfirmed reports that the listing
+// doesn't settle whether the path itself exists: ask CheckDirectory. A missing
+// parent yields ErrDirectoryNotExist and no matches. A relative path gets
+// nothing at all: the server lists absolute ones only.
+func (c *Client) DirectorySuggestions(ctx context.Context, path string) (matches []string, unconfirmed bool, err error) {
 	path = strings.TrimSpace(path)
 	// A relative save path is still valid (qBittorrent resolves it), so don't
 	// ask and then report the refusal as a failure.
 	root := remoteRoot(path)
 	if root == "" {
-		return nil, nil
+		return nil, false, nil
 	}
 	parent, prefix := splitRemotePath(path)
 
@@ -648,10 +649,10 @@ func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]strin
 		// trust it only if the server can list the filesystem root.
 		if isNotFound(err) {
 			if _, rootErr := c.subdirectories(ctx, root); rootErr == nil {
-				return nil, ErrDirectoryNotExist
+				return nil, false, ErrDirectoryNotExist
 			}
 		}
-		return nil, err
+		return nil, false, err
 	}
 
 	out := make([]string, 0, len(raw))
@@ -667,20 +668,26 @@ func (c *Client) DirectorySuggestions(ctx context.Context, path string) ([]strin
 	slices.Sort(out)
 
 	// The listing leaves out hidden directories and the server may ignore
-	// case, so ask for the path itself before calling it missing.
-	if !listed {
-		_, err := c.subdirectories(ctx, path)
-		if isNotFound(err) {
-			return out, ErrDirectoryNotExist
-		}
-		// No answer is no proof that it is missing: keep the matches. A newer
-		// keystroke cancels the request, which is not worth a log line.
-		if err != nil && !errors.Is(err, context.Canceled) && c.logger != nil {
-			c.logger.Info("check typed remote path", "path", path, "error", err)
-		}
+	// case, so a name that isn't in it may still exist.
+	return out, !listed, nil
+}
+
+// CheckDirectory returns ErrDirectoryNotExist when the path is not a directory
+// on the server. Call it only for a path DirectorySuggestions left unconfirmed:
+// a server without the endpoint answers 404 too, which that listing rules out.
+// A relative path passes unchecked.
+func (c *Client) CheckDirectory(ctx context.Context, path string) error {
+	path = strings.TrimSpace(path)
+	if remoteRoot(path) == "" {
+		return nil
 	}
 
-	return out, nil
+	_, err := c.subdirectories(ctx, path)
+	if isNotFound(err) {
+		return ErrDirectoryNotExist
+	}
+
+	return err
 }
 
 func (c *Client) subdirectories(ctx context.Context, dir string) ([]string, error) {

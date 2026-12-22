@@ -245,6 +245,16 @@ func TestAddDialogStatusDoesNotMoveButtons(t *testing.T) {
 // lookup's outcome the way the debounced fetch would. It returns the status
 // message the entry reported.
 func answerPathLookup(entry *pathAutocompleteEntry, lookupErr error) string {
+	return answerPathRequests(entry, false, lookupErr, nil)
+}
+
+// answerPathCheck is answerPathLookup for the usual way a new directory is
+// found out: the listing leaves it unconfirmed and the check finds it missing.
+func answerPathCheck(entry *pathAutocompleteEntry) string {
+	return answerPathRequests(entry, true, nil, qbt.ErrDirectoryNotExist)
+}
+
+func answerPathRequests(entry *pathAutocompleteEntry, unconfirmed bool, lookupErr, checkErr error) string {
 	const path = "/downloads/a-directory-that-does-not-exist-yet/"
 
 	var message string
@@ -254,9 +264,10 @@ func answerPathLookup(entry *pathAutocompleteEntry, lookupErr error) string {
 		report(m)
 	}
 	entry.debounceDelay = time.Hour
-	entry.fetcher = func(context.Context, string) ([]string, error) {
-		return nil, lookupErr
+	entry.fetcher = func(context.Context, string) ([]string, bool, error) {
+		return nil, unconfirmed, lookupErr
 	}
+	entry.checkDirectory = func(context.Context, string) error { return checkErr }
 	entry.SetText(path)
 	entry.runRemoteFetch(entry.currentGeneration(), path)
 
@@ -286,7 +297,7 @@ func TestPathDialogsReportNewDirectoryInPlace(t *testing.T) {
 		}},
 		{"set location", func(t *testing.T) (fyne.CanvasObject, *pathAutocompleteEntry, *widget.Label) {
 			test.NewTempApp(t)
-			content, entry := newSetLocationContent(nil, nil)
+			content, entry := newSetLocationContent(nil, nil, nil)
 			t.Cleanup(entry.Close)
 			scroll := content.(*fyne.Container).Objects[1].(*container.Scroll)
 			return content, entry, scroll.Content.(*widget.Label)
@@ -312,6 +323,36 @@ func TestPathDialogsReportNewDirectoryInPlace(t *testing.T) {
 	}
 }
 
+// Both dialogs that show a status must be able to check a typed path.
+func TestPathDialogsCheckNewDirectory(t *testing.T) {
+	d := newTorrentTableTestApp(t).openAddWindowWith(nil, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	if d.savePathEntry.checkDirectory == nil {
+		t.Error("add torrent: no directory check")
+	}
+
+	check := func(context.Context, string) error { return nil }
+	_, entry := newSetLocationContent(nil, nil, check)
+	t.Cleanup(entry.Close)
+	if entry.checkDirectory == nil {
+		t.Error("set location: no directory check")
+	}
+	if got := answerPathCheck(entry); got != newDirectoryNotice {
+		t.Errorf("set location: status %q, want the notice", got)
+	}
+	if got := answerPathCheck(d.savePathEntry); got != newDirectoryNotice {
+		t.Errorf("add torrent: status %q, want the notice", got)
+	}
+
+	// Server settings show no status, so they must not pay for the check.
+	field := pathField("save_path", "Save path", "Save path", nil)
+	settings := field.control.newEditor(field).(*pathEditor).entry
+	t.Cleanup(settings.Close)
+	if settings.checkDirectory != nil || settings.status != nil {
+		t.Error("server settings: want neither a directory check nor a status")
+	}
+}
+
 // Automatic management ignores the typed save path, so the dialog must not
 // promise there that qBittorrent will create it.
 func TestAddDialogNewDirectoryNoticeFollowsManagementMode(t *testing.T) {
@@ -324,7 +365,7 @@ func TestAddDialogNewDirectoryNoticeFollowsManagementMode(t *testing.T) {
 		}
 	}
 
-	answerPathLookup(d.savePathEntry, qbt.ErrDirectoryNotExist)
+	answerPathCheck(d.savePathEntry)
 	check("manual lookup", newDirectoryNotice)
 
 	d.managementSelect.SetSelected("Auto")
@@ -334,7 +375,7 @@ func TestAddDialogNewDirectoryNoticeFollowsManagementMode(t *testing.T) {
 	check("switched back to manual", newDirectoryNotice)
 
 	d.managementSelect.SetSelected("Auto")
-	answerPathLookup(d.savePathEntry, qbt.ErrDirectoryNotExist)
+	answerPathCheck(d.savePathEntry)
 	check("auto lookup", "")
 
 	d.setStatus("Add torrent failed: boom")

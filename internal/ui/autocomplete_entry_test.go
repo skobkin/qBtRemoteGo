@@ -2,6 +2,7 @@ package ui
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"runtime"
 	"testing"
@@ -105,11 +106,11 @@ func TestPathAutocompleteEntryIgnoresStaleRemoteResults(t *testing.T) {
 
 	// The debounce timer is parked for the whole test so fetches only run when
 	// the test drives them; every state mutation stays on the test goroutine.
-	fetcher := func(_ context.Context, query string) ([]string, error) {
+	fetcher := func(_ context.Context, query string) ([]string, bool, error) {
 		if query == "/data/a" {
-			return []string{"/data/alpha"}, nil
+			return []string{"/data/alpha"}, false, nil
 		}
-		return []string{"/data/alpine"}, nil
+		return []string{"/data/alpine"}, false, nil
 	}
 
 	entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, nil)
@@ -153,14 +154,14 @@ func TestPathAutocompleteEntryDropsResultOlderThanCurrentText(t *testing.T) {
 	test.NewTempApp(t)
 
 	var entry *pathAutocompleteEntry
-	fetcher := func(_ context.Context, query string) ([]string, error) {
+	fetcher := func(_ context.Context, query string) ([]string, bool, error) {
 		if query != "/data/al" {
 			t.Errorf("unexpected fetch query: %q", query)
 		}
 		// The user keeps typing while the request is in flight; the result now
 		// answers an older text and must not land when it completes.
 		entry.SetText("/data/alp")
-		return []string{"/data/alpine"}, nil
+		return []string{"/data/alpine"}, false, nil
 	}
 	entry = newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, nil)
 	defer entry.Close()
@@ -188,18 +189,32 @@ func TestPathAutocompleteEntryDropsResultOlderThanCurrentText(t *testing.T) {
 
 func TestPathAutocompleteEntryNewDirectoryNotice(t *testing.T) {
 	test.NewTempApp(t)
-	fetcher := func(context.Context, string) ([]string, error) {
-		return []string{"/data/alpine"}, qbt.ErrDirectoryNotExist
-	}
 	var status string
-	entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
+	var entry *pathAutocompleteEntry
+	checked := 0
+	fetcher := func(context.Context, string) ([]string, bool, error) {
+		return []string{"/data/alpine"}, true, nil
+	}
+	entry = newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
 	defer entry.Close()
+	// The matches are dispatched before the check starts. The test driver runs
+	// fyne.Do inline, so this shows their order, not their timing.
+	entry.checkDirectory = func(_ context.Context, path string) error {
+		checked++
+		if path != "/data/al" {
+			t.Errorf("checked %q, want the typed path", path)
+		}
+		if len(entry.suggestions) != 1 || status != "" {
+			t.Errorf("suggestions %#v and status %q during the check, want the match and no notice", entry.suggestions, status)
+		}
+		return qbt.ErrDirectoryNotExist
+	}
 
 	entry.SetText("/data/al")
 	entry.runRemoteFetch(entry.currentGeneration(), "/data/al")
 
-	if status != newDirectoryNotice {
-		t.Fatalf("status %q, want the new directory notice", status)
+	if checked != 1 || status != newDirectoryNotice {
+		t.Fatalf("%d checks, status %q, want one and the new directory notice", checked, status)
 	}
 	if len(entry.suggestions) != 1 || entry.suggestions[0] != "/data/alpine" {
 		t.Fatalf("suggestions %#v, want the partial match kept", entry.suggestions)
@@ -216,15 +231,16 @@ func TestPathAutocompleteEntryNewDirectoryNotice(t *testing.T) {
 // from the server: it is looked up for its status, without reopening the popup.
 func TestPathAutocompleteEntryStatusAfterAccept(t *testing.T) {
 	test.NewTempApp(t)
-	fetcher := func(_ context.Context, query string) ([]string, error) {
+	fetcher := func(_ context.Context, query string) ([]string, bool, error) {
 		if query == "/data/gone" {
-			return nil, qbt.ErrDirectoryNotExist
+			return nil, true, nil
 		}
-		return []string{"/data/alpha"}, nil
+		return []string{"/data/alpha"}, false, nil
 	}
 	var status string
 	entry := newPathAutocompleteEntryWithDelay([]string{"/data/gone"}, time.Hour, fetcher, func(m string) { status = m })
 	defer entry.Close()
+	entry.checkDirectory = func(context.Context, string) error { return qbt.ErrDirectoryNotExist }
 
 	win := test.NewWindow(entry)
 	defer win.Close()
@@ -264,8 +280,8 @@ func TestPathAutocompleteEntryStatusAfterAccept(t *testing.T) {
 
 func TestPathAutocompleteEntryCancelLookup(t *testing.T) {
 	test.NewTempApp(t)
-	fetcher := func(context.Context, string) ([]string, error) {
-		return nil, qbt.ErrDirectoryNotExist
+	fetcher := func(context.Context, string) ([]string, bool, error) {
+		return nil, false, qbt.ErrDirectoryNotExist
 	}
 	var status string
 	entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
@@ -287,13 +303,25 @@ func TestPathAutocompleteEntryCancelLookup(t *testing.T) {
 	}
 }
 
-// A missing directory with nothing to list must not disturb the popup of recent
-// paths: neither its highlight nor the fact that it was dismissed.
+// A directory that isn't known to exist, with nothing to list, must not disturb
+// the popup of recent paths: neither its highlight nor the fact that it was
+// dismissed.
 func TestPathAutocompleteEntryMissingDirectoryKeepsPopup(t *testing.T) {
-	test.NewTempApp(t)
-	fetcher := func(context.Context, string) ([]string, error) {
-		return nil, qbt.ErrDirectoryNotExist
+	for name, fetcher := range map[string]autocompleteFetcher{
+		"missing parent": func(context.Context, string) ([]string, bool, error) {
+			return nil, false, qbt.ErrDirectoryNotExist
+		},
+		"unconfirmed": func(context.Context, string) ([]string, bool, error) {
+			return []string{}, true, nil
+		},
+	} {
+		t.Run(name, func(t *testing.T) { testEmptyListingKeepsPopup(t, fetcher) })
 	}
+}
+
+func testEmptyListingKeepsPopup(t *testing.T, fetcher autocompleteFetcher) {
+	t.Helper()
+	test.NewTempApp(t)
 	entry := newPathAutocompleteEntryWithDelay([]string{"/data/new/a", "/data/new/b"}, time.Hour, fetcher, nil)
 	defer entry.Close()
 
@@ -523,6 +551,109 @@ func TestPathAutocompleteEntryCanvasShortcutRegistration(t *testing.T) {
 	})
 	if got := len(entry.popupShortcuts); got != want {
 		t.Fatalf("expected %d canvas shortcuts re-registered after reopen, got %d", want, got)
+	}
+}
+
+// The check costs a request, so it runs only for a path the listing left
+// unconfirmed, in a field that has somewhere to show the outcome.
+func TestPathAutocompleteEntrySkipsDirectoryCheck(t *testing.T) {
+	tests := []struct {
+		name        string
+		unconfirmed bool
+		err         error
+		noStatus    bool
+	}{
+		{name: "path was listed"},
+		{name: "listing failed", unconfirmed: true, err: errors.New("boom")},
+		{name: "missing parent", err: qbt.ErrDirectoryNotExist},
+		{name: "no status to show it", unconfirmed: true, noStatus: true},
+	}
+	for _, tt := range tests {
+		t.Run(tt.name, func(t *testing.T) {
+			test.NewTempApp(t)
+			fetcher := func(context.Context, string) ([]string, bool, error) {
+				return nil, tt.unconfirmed, tt.err
+			}
+			status := func(string) {}
+			if tt.noStatus {
+				status = nil
+			}
+			entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, status)
+			defer entry.Close()
+			entry.checkDirectory = func(context.Context, string) error {
+				t.Error("unexpected directory check")
+				return nil
+			}
+
+			entry.SetText("/data/new")
+			entry.runRemoteFetch(entry.currentGeneration(), "/data/new")
+		})
+	}
+}
+
+// An existing directory and a check that got no answer both leave no notice.
+func TestPathAutocompleteEntryDirectoryCheckWithoutNotice(t *testing.T) {
+	for name, checkErr := range map[string]error{"exists": nil, "check failed": errors.New("boom")} {
+		t.Run(name, func(t *testing.T) {
+			test.NewTempApp(t)
+			fetcher := func(context.Context, string) ([]string, bool, error) {
+				return nil, true, nil
+			}
+			var status string
+			entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
+			defer entry.Close()
+			checked := false
+			entry.checkDirectory = func(context.Context, string) error {
+				checked = true
+				return checkErr
+			}
+
+			entry.SetText("/data/new")
+			entry.runRemoteFetch(entry.currentGeneration(), "/data/new")
+			if !checked || status != "" {
+				t.Fatalf("checked %v, status %q, want a check and no notice", checked, status)
+			}
+		})
+	}
+}
+
+// The server may answer a check just as the user moves on: the request is
+// cancelled and the late outcome must not replace the newer status.
+func TestPathAutocompleteEntrySupersededDirectoryCheck(t *testing.T) {
+	tests := map[string]func(*pathAutocompleteEntry){
+		"newer text":       func(e *pathAutocompleteEntry) { e.SetText("/data/newer") },
+		"cancelled lookup": (*pathAutocompleteEntry).cancelLookup,
+		"closed":           (*pathAutocompleteEntry).Close,
+	}
+	for name, supersede := range tests {
+		t.Run(name, func(t *testing.T) {
+			test.NewTempApp(t)
+			fetcher := func(context.Context, string) ([]string, bool, error) {
+				return nil, true, nil
+			}
+			var status string
+			entry := newPathAutocompleteEntryWithDelay(nil, time.Hour, fetcher, func(m string) { status = m })
+			defer entry.Close()
+			var checkCtx context.Context
+			entry.checkDirectory = func(ctx context.Context, _ string) error {
+				checkCtx = ctx
+				supersede(entry)
+				if ctx.Err() == nil {
+					t.Error("the superseded check was not cancelled")
+				}
+				status = "newer status"
+				return qbt.ErrDirectoryNotExist
+			}
+
+			entry.SetText("/data/new")
+			entry.runRemoteFetch(entry.currentGeneration(), "/data/new")
+			if checkCtx == nil {
+				t.Fatal("no directory check")
+			}
+			if status != "newer status" {
+				t.Fatalf("status %q, want the late outcome dropped", status)
+			}
+		})
 	}
 }
 

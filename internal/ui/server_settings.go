@@ -26,7 +26,7 @@ const serverPrefsTimeout = 20 * time.Second
 type serverPrefsBackend interface {
 	FetchPreferences(ctx context.Context) (qbt.Preferences, error)
 	ApplyPreferences(ctx context.Context, changes map[string]any) error
-	SuggestDirectories(ctx context.Context, path string) ([]string, error)
+	SuggestDirectories(ctx context.Context, path string) ([]string, bool, error)
 	// LoginMethod reports how the app logs in, which decides what a WebUI
 	// login change or an API key rotation means for it.
 	LoginMethod() config.AuthMethod

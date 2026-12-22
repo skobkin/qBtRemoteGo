@@ -29,9 +29,9 @@ func downloadsPrefsDoc() string {
 func TestPathControlLoadsWithoutLookupAndSendsText(t *testing.T) {
 	test.NewTempApp(t)
 	lookups := 0
-	dirs := func(context.Context, string) ([]string, error) {
+	dirs := func(context.Context, string) ([]string, bool, error) {
 		lookups++
-		return nil, nil
+		return nil, false, nil
 	}
 	field := pathField("save_path", "Default Save Path", "Default save path", dirs)
 	editor := field.control.newEditor(field).(*pathEditor)

@@ -912,7 +912,7 @@ func TestDirectorySuggestionsFiltersPrefix(t *testing.T) {
 		t.Fatalf("new client: %v", err)
 	}
 
-	items, err := client.DirectorySuggestions(context.Background(), "/data/al")
+	items, _, err := client.DirectorySuggestions(context.Background(), "/data/al")
 	if err != nil {
 		t.Fatalf("directory suggestions: %v", err)
 	}
@@ -923,7 +923,8 @@ func TestDirectorySuggestionsFiltersPrefix(t *testing.T) {
 
 // The typed path is reported missing only when the server says so: its 404
 // text is translatable and shared with unknown endpoints, and its listing
-// leaves out hidden directories.
+// leaves out hidden directories. A path the listing doesn't settle is left to
+// CheckDirectory, so that the matches don't wait for it.
 func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 	directories := map[string]string{
 		"/":              `["/data"]`,
@@ -940,24 +941,31 @@ func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 		path        string
 		unsupported bool
 		wantItems   int
-		wantMissing bool
-		wantErr     bool
+		// wantUnconfirmed is a listing that doesn't settle whether the path
+		// exists. wantMissing and wantErr describe the final outcome, from
+		// whichever of the two calls gives it.
+		wantUnconfirmed bool
+		wantMissing     bool
+		wantErr         bool
+		wantCheckErr    bool
 	}{
 		{name: "existing directory", path: "/data/alpha", wantItems: 1},
 		{name: "existing with trailing slash", path: "/data/alpha/"},
-		{name: "hidden directory left out of the listing", path: "/data/.hidden"},
-		{name: "partial name", path: "/data/al", wantItems: 2, wantMissing: true},
-		{name: "new directory", path: "/data/new", wantMissing: true},
+		{name: "hidden directory left out of the listing", path: "/data/.hidden", wantUnconfirmed: true},
+		{name: "hidden directory with surrounding spaces", path: " /data/.hidden ", wantUnconfirmed: true},
+		{name: "partial name", path: "/data/al", wantItems: 2, wantUnconfirmed: true, wantMissing: true},
+		{name: "new directory", path: "/data/new", wantUnconfirmed: true, wantMissing: true},
+		{name: "new directory with surrounding spaces", path: " /data/new ", wantUnconfirmed: true, wantMissing: true},
 		{name: "new directory with trailing slash", path: "/data/new/", wantMissing: true},
 		{name: "new nested directory", path: "/data/new/sub", wantMissing: true},
 		{name: "new directory on a Windows drive", path: `D:\new\sub`, wantMissing: true},
 		{name: "new directory on a UNC share", path: `\\nas\share\new\sub`, wantMissing: true},
 		{name: "new drive-less Windows directory", path: `\data\new\sub`, wantMissing: true},
-		{name: "case differs and the server minds", path: "/data/Alpha", wantItems: 1, wantMissing: true},
-		{name: "case differs and the server ignores it", path: "/data/ALPINE", wantItems: 1},
+		{name: "case differs and the server minds", path: "/data/Alpha", wantItems: 1, wantUnconfirmed: true, wantMissing: true},
+		{name: "case differs and the server ignores it", path: "/data/ALPINE", wantItems: 1, wantUnconfirmed: true},
 		{name: "relative path", path: "movies/new"},
 		{name: "home shorthand", path: "~/downloads"},
-		{name: "failed existence check", path: "/broken-parent"},
+		{name: "failed existence check", path: "/broken-parent", wantUnconfirmed: true, wantCheckErr: true},
 		{name: "server without the endpoint", path: "/data/new/sub", unsupported: true, wantErr: true},
 		{name: "server failure", path: "/broken-parent/sub", wantErr: true},
 	}
@@ -990,7 +998,22 @@ func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 				t.Fatalf("new client: %v", err)
 			}
 
-			items, err := client.DirectorySuggestions(context.Background(), tt.path)
+			items, unconfirmed, err := client.DirectorySuggestions(context.Background(), tt.path)
+			if unconfirmed != tt.wantUnconfirmed {
+				t.Errorf("unconfirmed = %v, want %v", unconfirmed, tt.wantUnconfirmed)
+			}
+			if unconfirmed {
+				if err != nil {
+					t.Fatalf("unconfirmed listing with error %v", err)
+				}
+				err = client.CheckDirectory(context.Background(), tt.path)
+				if got := err != nil && !errors.Is(err, ErrDirectoryNotExist); got != tt.wantCheckErr {
+					t.Errorf("check failure = %v (error %v), want %v", got, err, tt.wantCheckErr)
+				}
+				if tt.wantCheckErr {
+					err = nil
+				}
+			}
 			if got := errors.Is(err, ErrDirectoryNotExist); got != tt.wantMissing {
 				t.Errorf("missing = %v (error %v), want %v", got, err, tt.wantMissing)
 			}
@@ -1001,6 +1024,38 @@ func TestDirectorySuggestionsReportsMissingDirectory(t *testing.T) {
 				t.Errorf("items %#v, want %d", items, tt.wantItems)
 			}
 		})
+	}
+}
+
+// The matches for a partly typed name must not wait for a second request.
+func TestDirectorySuggestionsListsOnce(t *testing.T) {
+	var requests []string
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == "/api/v2/auth/login" {
+			_, _ = io.WriteString(w, "Ok.")
+			return
+		}
+		requests = append(requests, r.URL.Query().Get("dirPath"))
+		_, _ = io.WriteString(w, `["/data/alpha","/data/alpine"]`)
+	}))
+	defer server.Close()
+
+	client, err := NewClient(ClientConfig{URL: server.URL, Username: "user", Password: "pass"}, slog.Default())
+	if err != nil {
+		t.Fatalf("new client: %v", err)
+	}
+
+	if _, _, err := client.DirectorySuggestions(context.Background(), "/data/al"); err != nil {
+		t.Fatalf("directory suggestions: %v", err)
+	}
+	if want := []string{"/data/"}; !reflect.DeepEqual(requests, want) {
+		t.Fatalf("requested %#v, want %#v", requests, want)
+	}
+
+	// A relative path is not something the server can be asked about.
+	requests = nil
+	if err := client.CheckDirectory(context.Background(), "movies/new"); err != nil || len(requests) != 0 {
+		t.Fatalf("relative path check: error %v, requests %#v, want neither", err, requests)
 	}
 }
 

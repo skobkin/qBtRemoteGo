@@ -656,16 +656,29 @@ func (c *Controller) DeleteTorrents(ctx context.Context, hashes []string, delete
 	return client.Delete(ctx, hashes, deleteFiles)
 }
 
-func (c *Controller) SuggestDirectories(ctx context.Context, path string) ([]string, error) {
+// SuggestDirectories lists the server directories matching the typed path; see
+// qbt.Client.DirectorySuggestions.
+func (c *Controller) SuggestDirectories(ctx context.Context, path string) ([]string, bool, error) {
 	if !c.Config().UI.PathAutocomplete {
-		return nil, nil
+		return nil, false, nil
 	}
 	client, err := c.client()
 	if err != nil {
-		return nil, err
+		return nil, false, err
 	}
 
 	return client.DirectorySuggestions(ctx, path)
+}
+
+// CheckDirectory reports whether a path SuggestDirectories left unconfirmed
+// exists on the server.
+func (c *Controller) CheckDirectory(ctx context.Context, path string) error {
+	client, err := c.client()
+	if err != nil {
+		return err
+	}
+
+	return client.CheckDirectory(ctx, path)
 }
 
 func FilterAndSortTorrents(torrents []qbt.Torrent, query string, filterBy string, state StateFilter, sortColumn string, descending bool) []qbt.Torrent {

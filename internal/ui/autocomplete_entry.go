@@ -3,6 +3,7 @@ package ui
 import (
 	"context"
 	"errors"
+	"log/slog"
 	"runtime"
 	"strings"
 	"sync"
@@ -26,7 +27,7 @@ const (
 	newDirectoryNotice = "Directory doesn't exist yet; qBittorrent will try to create it."
 )
 
-type autocompleteFetcher func(context.Context, string) ([]string, error)
+type autocompleteFetcher func(context.Context, string) ([]string, bool, error)
 
 type pathAutocompleteEntry struct {
 	widget.Entry
@@ -34,6 +35,8 @@ type pathAutocompleteEntry struct {
 	recentPaths []string
 	fetcher     autocompleteFetcher
 	status      func(string)
+	// checkDirectory settles a path the listing left unconfirmed.
+	checkDirectory func(context.Context, string) error
 
 	// localSuggest overrides the local suggestion source (default: recent
 	// paths matching the text). applySuggestion turns an accepted suggestion
@@ -251,50 +254,75 @@ func (e *pathAutocompleteEntry) runRemoteFetch(generation uint64, query string) 
 	quiet := e.quiet
 	e.mu.Unlock()
 
-	remote, err := e.fetcher(ctx, query)
+	// The request stays cancellable until the check is over too.
+	defer func() {
+		e.mu.Lock()
+		if e.requestGen == generation {
+			e.requestCancel = nil
+			e.requestGen = 0
+		}
+		e.mu.Unlock()
+		cancel()
+	}()
 
-	e.mu.Lock()
-	if e.requestGen == generation {
-		e.requestCancel = nil
-		e.requestGen = 0
-	}
-	currentGeneration := e.generation
-	closed := e.closed
-	e.mu.Unlock()
-
-	if closed || generation != currentGeneration {
+	remote, unconfirmed, err := e.fetcher(ctx, query)
+	if !e.isCurrentGeneration(generation) {
 		return
 	}
 
 	fyne.Do(func() {
-		if !e.isCurrentGeneration(generation) || e.Text != query {
-			return
-		}
-		// A missing directory is no failure: its matches are still suggested.
-		missing := errors.Is(err, qbt.ErrDirectoryNotExist)
-		if err != nil && !missing {
-			if errors.Is(err, context.Canceled) {
-				return
+		e.applyListing(generation, query, quiet, remote, unconfirmed, err)
+	})
+
+	// The matches are on their way, so now settle what the listing couldn't, if
+	// there is somewhere to show the answer.
+	if err != nil || !unconfirmed || e.status == nil || e.checkDirectory == nil || !e.isCurrentGeneration(generation) {
+		return
+	}
+	switch err := e.checkDirectory(ctx, query); {
+	case errors.Is(err, qbt.ErrDirectoryNotExist):
+		fyne.Do(func() {
+			if e.isCurrentGeneration(generation) && e.Text == query {
+				e.status(newDirectoryNotice)
 			}
-			if e.status != nil {
-				e.status("Path suggestions unavailable: " + err.Error())
-			}
+		})
+	// No answer is no proof that it is missing. A newer keystroke cancels the
+	// request, which is not worth a log line.
+	case err != nil && !errors.Is(err, context.Canceled):
+		slog.With("component", "ui").Info("check typed remote path", "path", query, "error", err)
+	}
+}
+
+// applyListing shows the outcome of a directory listing, unless the text has
+// moved on. It runs on the UI thread.
+func (e *pathAutocompleteEntry) applyListing(generation uint64, query string, quiet bool, remote []string, unconfirmed bool, err error) {
+	if !e.isCurrentGeneration(generation) || e.Text != query {
+		return
+	}
+	// A missing directory is no failure.
+	missing := errors.Is(err, qbt.ErrDirectoryNotExist)
+	if err != nil && !missing {
+		if errors.Is(err, context.Canceled) {
 			return
 		}
 		if e.status != nil {
-			if missing {
-				e.status(newDirectoryNotice)
-			} else {
-				e.status("")
-			}
+			e.status("Path suggestions unavailable: " + err.Error())
 		}
-		// A missing directory with nothing to list brings no news for the popup:
-		// keep its highlight, or keep it dismissed.
-		if quiet || (missing && len(remote) == 0) {
-			return
+		return
+	}
+	if e.status != nil {
+		if missing {
+			e.status(newDirectoryNotice)
+		} else {
+			e.status("")
 		}
-		e.setSuggestions(mergeAutocompleteSuggestions(query, remote, e.recentPaths))
-	})
+	}
+	// A directory that isn't known to exist, with nothing to list, brings no
+	// news for the popup: keep its highlight, or keep it dismissed.
+	if quiet || ((missing || unconfirmed) && len(remote) == 0) {
+		return
+	}
+	e.setSuggestions(mergeAutocompleteSuggestions(query, remote, e.recentPaths))
 }
 
 func (e *pathAutocompleteEntry) isCurrentGeneration(generation uint64) bool {
