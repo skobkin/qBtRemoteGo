@@ -208,3 +208,32 @@ func TestDetailsContentListWiresRowSelection(t *testing.T) {
 		t.Fatalf("expected list item 1 selected, got %v", selected)
 	}
 }
+
+// TestDetailsContentListArrowKeysStartAtTappedRow checks that keyboard
+// navigation continues from the clicked row, not from an earlier highlight.
+func TestDetailsContentListArrowKeysStartAtTappedRow(t *testing.T) {
+	test.NewTempApp(t)
+
+	app := newTestApplication(t)
+	view := newDetailsContentTabView(app)
+	for _, name := range []string{"a", "b", "c", "d"} {
+		view.rows = append(view.rows, &contentVisibleRow{node: &contentNode{name: name}})
+	}
+	window := test.NewWindow(view.list)
+	defer window.Close()
+	window.Resize(fyne.NewSize(700, 400))
+
+	row := view.list.CreateItem().(*detailsContentRow)
+	view.list.UpdateItem(2, row)
+	row.Tapped(&fyne.PointEvent{})
+	if window.Canvas().Focused() != view.list {
+		t.Fatal("tapping a row did not focus the list")
+	}
+
+	var highlighted []widget.ListItemID
+	view.list.OnHighlighted = func(id widget.ListItemID) { highlighted = append(highlighted, id) }
+	view.list.TypedKey(&fyne.KeyEvent{Name: fyne.KeyDown})
+	if !reflect.DeepEqual(highlighted, []widget.ListItemID{3}) {
+		t.Fatalf("Down after tapping row 2 highlighted %v, want [3]", highlighted)
+	}
+}

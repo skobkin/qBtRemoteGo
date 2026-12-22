@@ -137,10 +137,15 @@ func newDetailsContentTabView(app *application) *detailsContentTabView {
 		func() fyne.CanvasObject {
 			row := newDetailsContentRow(app)
 			row.selectRow = func(id widget.ListItemID) {
+				if id < 0 || id >= len(v.rows) {
+					return
+				}
 				// The row is the hit object, so the list's own item never runs
-				// its tap handler: give the list keyboard focus here, as that
-				// handler would, or arrow-key navigation stops after a click.
+				// its tap handler: move the keyboard highlight and focus here, as
+				// that handler would, or arrow-key navigation stops after a click
+				// or continues from a row other than the clicked one.
 				if !fyne.CurrentDevice().IsMobile() {
+					v.list.Highlight(id)
 					if c := fyne.CurrentApp().Driver().CanvasForObject(v.list); c != nil {
 						c.Focus(v.list)
 					}
