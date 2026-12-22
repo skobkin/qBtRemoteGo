@@ -554,6 +554,24 @@ func TestPathAutocompleteEntryCanvasShortcutRegistration(t *testing.T) {
 	}
 }
 
+// Matches arriving from the server must not move the highlight to another path.
+func TestPathAutocompleteEntryListingKeepsHighlight(t *testing.T) {
+	test.NewTempApp(t)
+	fetcher := func(context.Context, string) ([]string, bool, error) {
+		return []string{"/data/alpha"}, false, nil
+	}
+	entry := newPathAutocompleteEntryWithDelay([]string{"/data/recent/a", "/data/recent/b"}, time.Hour, fetcher, nil)
+	defer entry.Close()
+
+	entry.SetText("/data/")
+	entry.selectSuggestion(1)
+	entry.runRemoteFetch(entry.currentGeneration(), "/data/")
+
+	if got := entry.suggestionAt(entry.selected); got != "/data/recent/b" {
+		t.Fatalf("highlighted %q in %#v, want the picked path", got, entry.suggestions)
+	}
+}
+
 // The check costs a request, so it runs only for a path the listing left
 // unconfirmed, in a field that has somewhere to show the outcome.
 func TestPathAutocompleteEntrySkipsDirectoryCheck(t *testing.T) {

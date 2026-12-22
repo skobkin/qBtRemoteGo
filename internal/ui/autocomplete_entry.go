@@ -5,6 +5,7 @@ import (
 	"errors"
 	"log/slog"
 	"runtime"
+	"slices"
 	"strings"
 	"sync"
 	"time"
@@ -322,7 +323,11 @@ func (e *pathAutocompleteEntry) applyListing(generation uint64, query string, qu
 	if quiet || ((missing || unconfirmed) && len(remote) == 0) {
 		return
 	}
+	// Keep the user's highlight across the refresh, so that Enter still accepts
+	// the path they picked.
+	highlighted := e.suggestionAt(e.selected)
 	e.setSuggestions(mergeAutocompleteSuggestions(query, remote, e.recentPaths))
+	e.selectSuggestion(slices.Index(e.suggestions, highlighted))
 }
 
 func (e *pathAutocompleteEntry) isCurrentGeneration(generation uint64) bool {
