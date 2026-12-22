@@ -1817,7 +1817,10 @@ func (a *application) openRenameTorrentDialog() {
 		initial: torrent.Name,
 		failure: "rename torrent",
 		submit: func(name string) error {
-			return a.controller.RenameTorrent(context.Background(), hash, name)
+			ctx, cancel := context.WithTimeout(context.Background(), renameRequestTimeout)
+			defer cancel()
+
+			return a.controller.RenameTorrent(ctx, hash, name)
 		},
 		done: func(_ string, err error) {
 			if err == nil {

@@ -2,12 +2,18 @@ package ui
 
 import (
 	"fmt"
+	"slices"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
 	"fyne.io/fyne/v2/dialog"
 	"fyne.io/fyne/v2/widget"
 )
+
+// renameRequestTimeout bounds a rename request: the modal dialog blocks the
+// window until the request returns.
+const renameRequestTimeout = 20 * time.Second
 
 // renameDialogSpec describes a single-name rename dialog.
 type renameDialogSpec struct {
@@ -27,16 +33,19 @@ type renameDialogSpec struct {
 
 // renameDialog is a modal name prompt that stays open when the rename is
 // rejected, so the typed name is kept and the error is shown next to it. It
-// closes only after a successful rename or on Cancel.
+// closes only after a successful rename, on Cancel or on Esc. Esc also works
+// while a request runs; its error is then shown in a separate dialog.
 type renameDialog struct {
-	window  fyne.Window
-	spec    renameDialogSpec
-	entry   *widget.Entry
-	status  *widget.Label
-	scroll  *container.Scroll
-	rename  *widget.Button
-	cancel  *widget.Button
-	dialog  *dialog.CustomDialog
+	window fyne.Window
+	spec   renameDialogSpec
+	entry  *widget.Entry
+	status *widget.Label
+	scroll *container.Scroll
+	rename *widget.Button
+	cancel *widget.Button
+	dialog *dialog.CustomDialog
+	// overlay is the canvas overlay of the shown dialog, see dismissed.
+	overlay fyne.CanvasObject
 	pending bool
 }
 
@@ -64,6 +73,7 @@ func newRenameDialog(window fyne.Window, spec renameDialogSpec) *renameDialog {
 func (d *renameDialog) show() {
 	d.dialog.Resize(relativeDialogSize(d.window.Canvas().Size(), d.dialog.MinSize(), 0.5))
 	d.dialog.Show()
+	d.overlay = d.window.Canvas().Overlays().Top()
 	d.window.Canvas().Focus(d.entry)
 }
 
@@ -114,9 +124,20 @@ func (d *renameDialog) setPending(pending bool) {
 	d.cancel.Enable()
 }
 
+// dismissed reports whether the dialog is no longer on screen. The main window
+// closes dialogs on Esc by removing their overlay, without any dialog callback.
+func (d *renameDialog) dismissed() bool {
+	return !slices.Contains(d.window.Canvas().Overlays().List(), d.overlay)
+}
+
 func (d *renameDialog) showError(err error) {
 	if d.spec.failure != "" {
 		err = fmt.Errorf("%s: %w", d.spec.failure, err)
+	}
+	if d.dismissed() {
+		dialog.ShowError(err, d.window)
+
+		return
 	}
 	d.status.SetText(err.Error())
 	d.scroll.ScrollToTop()

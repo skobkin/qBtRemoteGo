@@ -51,6 +51,43 @@ func TestRenameDialogKeepsNameAndShowsErrorWhenRejected(t *testing.T) {
 	}
 }
 
+// Esc in the main window removes the overlay even while the request runs; the
+// failure must still reach the user.
+func TestRenameDialogShowsErrorWhenDismissedWhilePending(t *testing.T) {
+	window := test.NewWindow(nil)
+	defer window.Close()
+
+	release := make(chan struct{})
+	finished := make(chan error, 1)
+	rd := newRenameDialog(window, renameDialogSpec{
+		title:   "Rename file",
+		initial: "old.bin",
+		failure: "rename file",
+		submit: func(string) error {
+			<-release
+
+			return errors.New("target already exists")
+		},
+		done: func(_ string, err error) { finished <- err },
+	})
+	rd.show()
+	test.Tap(rd.rename)
+
+	overlays := window.Canvas().Overlays()
+	overlays.Remove(overlays.Top())
+	close(release)
+
+	if err := waitRenameDone(t, finished); err == nil {
+		t.Fatal("done received nil error, want the rejection")
+	}
+	if got := len(overlays.List()); got != 1 {
+		t.Fatalf("overlays after a failure behind a dismissed dialog = %d, want an error dialog", got)
+	}
+	if rd.status.Text != "" {
+		t.Fatalf("status = %q, want the error outside the dismissed dialog", rd.status.Text)
+	}
+}
+
 func TestRenameDialogValidationErrorDoesNotSubmit(t *testing.T) {
 	window := test.NewWindow(nil)
 	defer window.Close()

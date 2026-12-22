@@ -125,7 +125,7 @@ func (a *application) openRenameContentDialog(target contentRenameTarget) {
 			if err != nil {
 				return err
 			}
-			ctx, cancel := context.WithTimeout(context.Background(), detailsLoadTimeout)
+			ctx, cancel := context.WithTimeout(context.Background(), renameRequestTimeout)
 			defer cancel()
 
 			return a.controller.RenameTorrentContent(ctx, target.hash, target.oldPath, newPath, target.isDir)
@@ -139,7 +139,7 @@ func (a *application) openRenameContentDialog(target contentRenameTarget) {
 }
 
 // finishRenameContent runs on the UI thread once the rename request returned.
-// A failure is shown by the rename dialog, which stays open.
+// A failure is shown by the rename dialog.
 func (a *application) finishRenameContent(target contentRenameTarget, newPath string, err error) {
 	if err != nil {
 		slog.Warn("rename torrent content failed",
