@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strconv"
 	"strings"
+	"sync"
 	"sync/atomic"
 	"time"
 
@@ -138,6 +139,10 @@ type application struct {
 
 	filterTimer        *time.Timer
 	contentFilterTimer *time.Timer
+
+	// background counts the goroutines doing I/O for a UI action, so that tests
+	// can wait for them.
+	background sync.WaitGroup
 }
 
 type trayState struct {
@@ -702,7 +707,23 @@ func (a *application) openSettingsWindow() {
 		a.handlePendingInvocationAfterConnectionSetup()
 	}
 
-	saveButton := widget.NewButton("Save", func() {
+	// The keychain can take as long as the user needs to unlock the wallet, so
+	// saving runs in the background while this shows.
+	activity := widget.NewActivity()
+	savingRow := container.NewHBox(activity, widget.NewLabel("Saving…"))
+	savingRow.Hide()
+	showSaving := func(saving bool) {
+		if saving {
+			savingRow.Show()
+			activity.Start()
+			return
+		}
+		activity.Stop()
+		savingRow.Hide()
+	}
+
+	var saveButton *widget.Button
+	saveButton = widget.NewButton("Save", func() {
 		rememberCount, err := parsePositiveInt(rememberEntry.Text)
 		if err != nil {
 			dialog.ShowError(fmt.Errorf("number of remembered paths: %w", err), win)
@@ -773,45 +794,66 @@ func (a *application) openSettingsWindow() {
 			dialog.ShowError(err, win)
 			return
 		}
-		// Search settings go first: if their token cannot be stored, nothing
-		// else is saved either.
 		searchSettings := config.SearchConfig{Magnetico: magneticoForm.config()}
-		if err := a.controller.SaveSearchSettings(context.Background(), searchSettings, magneticoForm.tokenInput()); err != nil {
-			dialog.ShowError(fmt.Errorf("save search settings: %w", err), win)
-			return
+		searchToken := magneticoForm.tokenInput()
+
+		// The window stays open until the save is over: it has nowhere else to
+		// report errors, and the settings are saved in two steps.
+		saveButton.Disable()
+		win.SetCloseIntercept(func() {})
+		showSaving(true)
+		endSave := func() {
+			showSaving(false)
+			saveButton.Enable()
+			win.SetCloseIntercept(nil)
 		}
-		magneticoForm.saved(a.controller.Config().Search.Magnetico, a.controller.SearchToken(), a.controller.SearchTokenStored())
-		a.syncSearchAvailability()
 
 		var saveWithFallback func(appcore.CredentialFallbackChoice)
 		saveWithFallback = func(fallback appcore.CredentialFallbackChoice) {
-			result, err := a.controller.SaveSettings(context.Background(), updated, editedCreds, fallback)
-			if result.DecisionRequired {
-				message := "System keychain is unavailable.\n\nPress OK to save the connection credentials or API key in plain text in the local config file.\nPress Cancel to keep the edited credentials only for this session."
-				if result.CredentialStatus.Message != "" {
-					message = result.CredentialStatus.Message + "\n\nPress OK to save the connection credentials or API key in plain text in the local config file.\nPress Cancel to keep the edited credentials only for this session."
-				}
-				// The search settings are saved already: closing the window now
-				// would leave the rest unsaved, so the question gets an answer.
-				win.SetCloseIntercept(func() {})
-				dialog.ShowConfirm("Store credentials as plain text?", message, func(ok bool) {
-					win.SetCloseIntercept(nil)
-					if ok {
-						saveWithFallback(appcore.CredentialFallbackPlaintext)
+			showSaving(true)
+			a.background.Go(func() {
+				result, err := a.controller.SaveSettings(context.Background(), updated, editedCreds, fallback)
+				fyne.Do(func() {
+					if result.DecisionRequired {
+						showSaving(false)
+						message := "System keychain is unavailable.\n\nPress OK to save the connection credentials or API key in plain text in the local config file.\nPress Cancel to keep the edited credentials only for this session."
+						if result.CredentialStatus.Message != "" {
+							message = result.CredentialStatus.Message + "\n\nPress OK to save the connection credentials or API key in plain text in the local config file.\nPress Cancel to keep the edited credentials only for this session."
+						}
+						dialog.ShowConfirm("Store credentials as plain text?", message, func(ok bool) {
+							if ok {
+								saveWithFallback(appcore.CredentialFallbackPlaintext)
+								return
+							}
+							saveWithFallback(appcore.CredentialFallbackSessionOnly)
+						}, win)
+
 						return
 					}
-					saveWithFallback(appcore.CredentialFallbackSessionOnly)
-				}, win)
-
-				return
-			}
-			if err != nil {
-				dialog.ShowError(fmt.Errorf("settings saved with integration warnings:\n%w", err), win)
-			}
-			finishSave(updated)
+					endSave()
+					if err != nil {
+						dialog.ShowError(fmt.Errorf("settings saved with integration warnings:\n%w", err), win)
+					}
+					finishSave(updated)
+				})
+			})
 		}
 
-		saveWithFallback(appcore.CredentialFallbackUnspecified)
+		// Search settings go first: if their token cannot be stored, nothing
+		// else is saved either.
+		a.background.Go(func() {
+			err := a.controller.SaveSearchSettings(context.Background(), searchSettings, searchToken)
+			fyne.Do(func() {
+				if err != nil {
+					endSave()
+					dialog.ShowError(fmt.Errorf("save search settings: %w", err), win)
+					return
+				}
+				magneticoForm.saved(a.controller.Config().Search.Magnetico, a.controller.SearchToken(), a.controller.SearchTokenStored())
+				a.syncSearchAvailability()
+				saveWithFallback(appcore.CredentialFallbackUnspecified)
+			})
+		})
 	})
 
 	tabs := container.NewAppTabs(
@@ -825,7 +867,7 @@ func (a *application) openSettingsWindow() {
 
 	content := container.NewBorder(
 		nil,
-		container.NewPadded(container.NewHBox(layout.NewSpacer(), saveButton)),
+		container.NewPadded(container.NewHBox(layout.NewSpacer(), savingRow, saveButton)),
 		nil,
 		nil,
 		tabs,

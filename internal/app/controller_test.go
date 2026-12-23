@@ -13,6 +13,7 @@ import (
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -1461,6 +1462,62 @@ func TestMigrationSetsKeychainMarker(t *testing.T) {
 	}
 	if !disk.Connection.KeychainHasCredentials {
 		t.Fatal("expected the marker to persist after migration")
+	}
+}
+
+// The app stays usable while a save waits for the keychain, so the save must not
+// write back the UI preferences as they were when it started.
+func TestSaveSettingsKeepsPreferencesChangedWhileWaitingForKeychain(t *testing.T) {
+	entered, release := make(chan struct{}), make(chan struct{})
+	controller := newTestController(t, config.Default(), credentials.NewStoreForTests(
+		func(service, user string) (string, error) { return "", keyring.ErrNotFound },
+		func(service, user, password string) error {
+			close(entered)
+			<-release
+
+			return nil
+		},
+		func(service, user string) error { return nil },
+	))
+	if err := controller.SaveLocalUI(func(cfg *config.AppConfig) {
+		cfg.UI.RecentSavePaths = []string{"/data/a", "/data/b", "/data/c"}
+	}); err != nil {
+		t.Fatalf("seed recent paths: %v", err)
+	}
+
+	edited := controller.Config()
+	edited.Connection.AuthMethod = config.AuthMethodPassword
+	edited.UI.RememberPathCount = 2
+	edited.UI.ActivePollSeconds = 7
+	edited.UI.CompactRows = true
+
+	saved := make(chan error, 1)
+	go func() {
+		_, err := controller.SaveSettings(context.Background(), edited,
+			credentials.Credentials{Username: "demo", Password: "secret"}, CredentialFallbackUnspecified)
+		saved <- err
+	}()
+	<-entered
+	if err := controller.SaveLocalUI(func(cfg *config.AppConfig) {
+		cfg.UI.SortColumn = "size"
+		cfg.UI.WindowWidth = 1234
+	}); err != nil {
+		t.Fatalf("save preferences: %v", err)
+	}
+	close(release)
+	if err := <-saved; err != nil {
+		t.Fatalf("save settings: %v", err)
+	}
+
+	ui := controller.Config().UI
+	if ui.SortColumn != "size" || ui.WindowWidth != 1234 {
+		t.Fatalf("preferences changed during the save were reverted: sort %q, width %v", ui.SortColumn, ui.WindowWidth)
+	}
+	if ui.RememberPathCount != 2 || ui.ActivePollSeconds != 7 || !ui.CompactRows {
+		t.Fatalf("form values were not saved: %#v", ui)
+	}
+	if !slices.Equal(ui.RecentSavePaths, []string{"/data/a", "/data/b"}) {
+		t.Fatalf("recent paths = %v, want them trimmed to the new count", ui.RecentSavePaths)
 	}
 }
 

@@ -106,6 +106,15 @@ func WithSecrets(registry *secretscrub.Registry) Option {
 	return func(c *Controller) { c.secrets = registry }
 }
 
+// WithCredentialStore replaces the system keychain, e.g. with a slow or locked
+// one in tests.
+func WithCredentialStore(store credentials.Store) Option {
+	return func(c *Controller) {
+		c.credentialStore = store
+		c.secretStore, _ = store.(credentials.SecretStore)
+	}
+}
+
 func NewController(configPath string, logger *slog.Logger, opts ...Option) (*Controller, error) {
 	return newController(configPath, logger, credentials.NewStore(), opts...)
 }
@@ -235,10 +244,23 @@ func (c *Controller) SaveSettings(
 		dst.Connection.AuthMethod = cfg.Connection.AuthMethod
 		dst.Connection.SkipCertificateCheck = cfg.Connection.SkipCertificateCheck
 		dst.Connection.HostOverride = cfg.Connection.HostOverride
-		dst.UI = cfg.UI
+		// The other UI preferences can change while the save waits for the
+		// keychain, so only the form's own are written.
+		dst.UI.RememberPathCount = cfg.UI.RememberPathCount
+		dst.UI.RememberLastSaveLocation = cfg.UI.RememberLastSaveLocation
+		dst.UI.PathAutocomplete = cfg.UI.PathAutocomplete
+		dst.UI.ActivePollSeconds = cfg.UI.ActivePollSeconds
+		dst.UI.BackgroundPollSeconds = cfg.UI.BackgroundPollSeconds
+		dst.UI.StartMinimizedToTray = cfg.UI.StartMinimizedToTray
+		dst.UI.DetailsPanelEnabled = cfg.UI.DetailsPanelEnabled
+		dst.UI.DetailsPanelMode = cfg.UI.DetailsPanelMode
+		dst.UI.CompactRows = cfg.UI.CompactRows
+		dst.UI.NotifyOnComplete = cfg.UI.NotifyOnComplete
 		dst.Integration = cfg.Integration
 		dst.Logging = cfg.Logging
 		dst.Updates = cfg.Updates
+		// Trims the recent paths if their limit went down.
+		config.Normalize(dst)
 	}
 
 	trimmedCreds := credentials.Credentials{

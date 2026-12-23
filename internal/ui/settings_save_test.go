@@ -3,12 +3,14 @@ package ui
 import (
 	"context"
 	"errors"
+	"io"
 	"log"
 	"log/slog"
 	"os"
 	"runtime"
 	"strings"
 	"testing"
+	"time"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -18,6 +20,7 @@ import (
 
 	appcore "github.com/skobkin/qbtremotego/internal/app"
 	"github.com/skobkin/qbtremotego/internal/config"
+	"github.com/skobkin/qbtremotego/internal/credentials"
 	"github.com/skobkin/qbtremotego/internal/logging"
 )
 
@@ -51,6 +54,7 @@ func TestSavingLogSettingsMovesTheSearchWindowToTheNewLogger(t *testing.T) {
 	choosePasswordAuth(t, app.settingsWindow)
 	checkIn(t, app.settingsWindow, "Log to file").SetChecked(true)
 	test.Tap(buttonIn(t, app.settingsWindow.Content(), "Save"))
+	app.background.Wait()
 	if app.settingsWindow != nil {
 		t.Fatal("the settings were not saved")
 	}
@@ -85,6 +89,7 @@ func TestSettingsWindowStaysOpenWhileAskingAboutPlaintextStorage(t *testing.T) {
 	choosePasswordAuth(t, win)
 	entryIn(t, win, "Password").SetText("typed")
 	test.Tap(buttonIn(t, win.Content(), "Save"))
+	app.background.Wait()
 
 	question := win.Canvas().Overlays().Top()
 	if question == nil {
@@ -96,9 +101,124 @@ func TestSettingsWindowStaysOpenWhileAskingAboutPlaintextStorage(t *testing.T) {
 	}
 
 	test.Tap(buttonIn(t, question, "No"))
-	if win.intercept != nil {
-		t.Fatal("closing should work again once the question is answered")
+	app.background.Wait()
+	if app.settingsWindow != nil {
+		t.Fatal("the window should close once the question is answered and the save is done")
 	}
+}
+
+// A locked wallet holds the keychain write until the user unlocks it; the app
+// must keep working meanwhile.
+func TestSettingsSaveDoesNotWaitForTheKeychainOnTheUIThread(t *testing.T) {
+	isolateSettingsSave(t)
+	app := newTorrentTableTestApp(t)
+	entered, release := make(chan struct{}), make(chan struct{})
+	app.controller = newKeychainTestController(t, func(_, _, _ string) error {
+		close(entered)
+		select {
+		case <-release:
+		// Reached only if the save blocks its caller.
+		case <-time.After(5 * time.Second):
+		}
+
+		return nil
+	})
+	windows := &interceptApp{App: app.fyApp}
+	app.fyApp = windows
+
+	app.openSettingsWindow()
+	win := windows.last
+	choosePasswordAuth(t, win)
+	entryIn(t, win, "Password").SetText("typed")
+	save := buttonIn(t, win.Content(), "Save")
+	test.Tap(save)
+	if app.settingsWindow == nil {
+		t.Fatal("Save waited for the keychain")
+	}
+	<-entered
+
+	if !save.Disabled() {
+		t.Fatal("Save stayed enabled while saving")
+	}
+	win.userClose()
+	if app.settingsWindow == nil {
+		t.Fatal("the window closed while saving")
+	}
+
+	close(release)
+	app.background.Wait()
+	if app.settingsWindow != nil {
+		t.Fatal("the window stayed open after the save")
+	}
+	if got := app.controller.SessionCredentials().Password; got != "typed" {
+		t.Fatalf("saved password = %q, want the typed one", got)
+	}
+}
+
+func TestSettingsWindowStaysUsableWhenTheSearchTokenCannotBeStored(t *testing.T) {
+	isolateSettingsSave(t)
+	app := newTorrentTableTestApp(t)
+	app.controller = newKeychainTestController(t, func(_, _, _ string) error {
+		return errors.New("wallet is broken")
+	})
+	windows := &interceptApp{App: app.fyApp}
+	app.fyApp = windows
+
+	app.openSettingsWindow()
+	win := windows.last
+	choosePasswordAuth(t, win)
+	entryIn(t, win, "URL").SetText("https://qbt.invalid")
+	enableMagnetico(t, win, "https://m.invalid", "mgt_test")
+	save := buttonIn(t, win.Content(), "Save")
+	test.Tap(save)
+	app.background.Wait()
+
+	if app.settingsWindow == nil || win.Canvas().Overlays().Top() == nil {
+		t.Fatal("expected the window to stay open with the error")
+	}
+	if save.Disabled() || win.intercept != nil {
+		t.Fatal("Save and closing should work again")
+	}
+	if got := app.controller.Config().Connection.URL; got != "" {
+		t.Fatalf("connection URL %q was saved although the token was not stored", got)
+	}
+}
+
+// newKeychainTestController uses an empty keychain whose writes go through set.
+func newKeychainTestController(t *testing.T, set func(service, user, password string) error) *appcore.Controller {
+	t.Helper()
+	paths, err := appcore.ResolvePaths()
+	if err != nil {
+		t.Fatalf("resolve paths: %v", err)
+	}
+	store := credentials.NewStoreForTests(
+		func(_, _ string) (string, error) { return "", keyring.ErrNotFound },
+		set,
+		func(_, _ string) error { return nil },
+	)
+	controller, err := appcore.NewController(paths.ConfigFile, slog.New(slog.NewTextHandler(io.Discard, nil)),
+		appcore.WithCredentialStore(store))
+	if err != nil {
+		t.Fatalf("new controller: %v", err)
+	}
+
+	return controller
+}
+
+// enableMagnetico fills in the search integration block of the settings window.
+func enableMagnetico(t *testing.T, win fyne.Window, baseURL, token string) {
+	t.Helper()
+	found := findObject(win.Content(), func(o fyne.CanvasObject) bool {
+		check, ok := o.(*widget.Check)
+
+		return ok && check.Text == "Enable magnetico-web integration"
+	})
+	if found == nil {
+		t.Fatal("no magnetico-web checkbox")
+	}
+	found.(*widget.Check).SetChecked(true)
+	entryIn(t, win, "Base URL").SetText(baseURL)
+	entryIn(t, win, "API token").SetText(token)
 }
 
 // isolateSettingsSave keeps a real settings save, which writes the log file and
