@@ -8,13 +8,18 @@ import (
 // server tags for the tag being typed (the text after the last comma).
 func newTagAutocompleteEntry(known []string) *pathAutocompleteEntry {
 	entry := newPathAutocompleteEntryWithDelay(nil, 0, nil, nil)
+	entry.applySuggestion = applyTagSuggestion
+	entry.acceptOnSpace = false
+	setKnownTags(entry, known)
+	return entry
+}
+
+// setKnownTags replaces the tags a tags entry suggests.
+func setKnownTags(entry *pathAutocompleteEntry, known []string) {
 	entry.localSuggest = func(text string) []string {
 		return tagSuggestions(text, known)
 	}
-	entry.applySuggestion = applyTagSuggestion
-	entry.acceptOnSpace = false
-	entry.suggestions = tagSuggestions("", known)
-	return entry
+	entry.setSuggestions(entry.localSuggestions(entry.Text))
 }
 
 // splitLastTag splits comma-separated tags into everything up to the last

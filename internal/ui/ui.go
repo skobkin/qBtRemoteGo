@@ -1191,11 +1191,6 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	var shouldFetchDefaultSavePath bool
 	data.SavePath, shouldFetchDefaultSavePath = initialAddDialogSavePath(cfg.UI)
 
-	categories, tags, preloadErr := a.controller.FetchCategoriesAndTags(context.Background())
-	if preloadErr != nil {
-		a.logger.Info("preload categories/tags", "error", preloadErr)
-	}
-
 	status, statusScroll := newPinnedStatus()
 	setStatus := func(message string) {
 		status.SetText(message)
@@ -1256,14 +1251,9 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	)
 	savePathEntry.checkDirectory = a.controller.CheckDirectory
 	savePathEntry.SetText(data.SavePath)
-	categoryNames := make([]string, 0, len(categories))
-	categoryPaths := make(map[string]string, len(categories))
-	for _, category := range categories {
-		categoryNames = append(categoryNames, category.Name)
-		categoryPaths[category.Name] = category.SavePath
-	}
-	categoryEntry := widget.NewSelectEntry(categoryNames)
-	tagsEntry := newTagAutocompleteEntry(tags)
+	// Categories and tags are filled in once the server has answered.
+	categoryEntry := widget.NewSelectEntry(nil)
+	tagsEntry := newTagAutocompleteEntry(nil)
 	tagsEntry.SetPlaceHolder("Comma-separated")
 	stopSelect := widget.NewSelect([]string{"None", "Metadata received", "Files checked"}, nil)
 	stopSelect.SetSelected(data.StopCondition)
@@ -1430,7 +1420,8 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		clampScrollOffset(bodyScroll)
 	}
 
-	defaultSavePathCtx, cancelDefaultSavePath := context.WithCancel(context.Background())
+	// loadCtx covers what is fetched to fill in the open dialog.
+	loadCtx, cancelLoad := context.WithCancel(context.Background())
 
 	dlg = &addTorrentDialog{
 		win:              win,
@@ -1451,14 +1442,13 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		status:           status,
 		setStatus:        setStatus,
 		syncSubmit:       syncSubmit,
-		categoryPaths:    categoryPaths,
 		initialSavePath:  data.SavePath,
 	}
 	win.SetContent(content)
 	fitAddWindow(win)
 	win.SetOnClosed(func() {
 		dlg.closed.Store(true)
-		cancelDefaultSavePath()
+		cancelLoad()
 		savePathEntry.Close()
 		tagsEntry.Close()
 
@@ -1479,9 +1469,28 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	}
 	categoryEntry.OnChanged = dlg.onCategoryChanged
 
+	logger := a.logger
+	a.background.Go(func() {
+		categories, tags, err := a.controller.FetchCategoriesAndTags(loadCtx)
+		if err != nil && !errors.Is(err, context.Canceled) {
+			logger.Info("preload categories/tags", "error", err)
+		}
+		// Nothing loaded leaves the dialog as it is.
+		if len(categories) == 0 && len(tags) == 0 {
+			return
+		}
+		fyne.Do(func() {
+			if dlg.closed.Load() {
+				return
+			}
+			dlg.setCategories(categories)
+			setKnownTags(tagsEntry, tags)
+		})
+	})
+
 	if shouldFetchDefaultSavePath {
 		go func() {
-			defaultSavePath, err := a.controller.FetchDefaultSavePath(defaultSavePathCtx)
+			defaultSavePath, err := a.controller.FetchDefaultSavePath(loadCtx)
 			if err != nil {
 				if !errors.Is(err, context.Canceled) {
 					a.logger.Info("load default save path", "error", err)

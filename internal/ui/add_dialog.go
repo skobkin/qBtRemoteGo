@@ -9,6 +9,8 @@ import (
 	"fyne.io/fyne/v2/driver/desktop"
 	"fyne.io/fyne/v2/theme"
 	"fyne.io/fyne/v2/widget"
+
+	"github.com/skobkin/qbtremotego/internal/qbt"
 )
 
 // Add dialog source options.
@@ -63,6 +65,19 @@ func (d *addTorrentDialog) setSubmitting(submitting bool) {
 		d.activity.Hide()
 	}
 	d.syncSubmit()
+}
+
+// setCategories offers the server's categories and applies the path of the one
+// already chosen.
+func (d *addTorrentDialog) setCategories(categories []qbt.Category) {
+	names := make([]string, 0, len(categories))
+	d.categoryPaths = make(map[string]string, len(categories))
+	for _, category := range categories {
+		names = append(names, category.Name)
+		d.categoryPaths[category.Name] = category.SavePath
+	}
+	d.categoryEntry.SetOptions(names)
+	d.onCategoryChanged(d.categoryEntry.Text)
 }
 
 // onCategoryChanged fills the save path from the chosen category's path while

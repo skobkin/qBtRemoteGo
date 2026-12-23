@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"path/filepath"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"testing"
@@ -175,5 +176,42 @@ func TestAddDialogShowsProgressWhileSubmitting(t *testing.T) {
 	app.background.Wait()
 	if activity.Visible() || d.submit.Disabled() {
 		t.Fatalf("after submitting: progress visible = %v, Add disabled = %v", activity.Visible(), d.submit.Disabled())
+	}
+}
+
+func TestAddDialogOpensBeforeCategoriesAndTagsLoad(t *testing.T) {
+	hold := newServerHold()
+	app := newServerTestApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/v2/torrents/categories":
+			hold.wait()
+			_, _ = io.WriteString(w, `{"movies":{"name":"movies","savePath":"/data/movies"}}`)
+		case "/api/v2/torrents/tags":
+			_, _ = io.WriteString(w, `["debian"]`)
+		default:
+			return false
+		}
+		return true
+	})
+
+	d := app.openAddWindowWith(nil, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	if hold.over() {
+		t.Fatal("the dialog waited for the server before opening")
+	}
+	// Typed before the categories are known.
+	d.categoryEntry.SetText("movies")
+
+	hold.release()
+	app.background.Wait()
+
+	if d.savePathEntry.Text != "/data/movies" {
+		t.Fatalf("save path = %q, want the category's", d.savePathEntry.Text)
+	}
+	if got := d.categoryPaths["movies"]; got != "/data/movies" {
+		t.Fatalf("category path = %q", got)
+	}
+	if !slices.Equal(d.tagsEntry.suggestions, []string{"debian"}) {
+		t.Fatalf("tag suggestions = %v, want the server's", d.tagsEntry.suggestions)
 	}
 }
