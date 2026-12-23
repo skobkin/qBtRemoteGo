@@ -1299,6 +1299,8 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	)
 
 	var syncSubmit func()
+	// dlg is assigned once all widgets exist, before the window is shown.
+	var dlg *addTorrentDialog
 	submit = widget.NewButton("Add", func() {
 		data.TorrentFilePath = fileEntry.Text
 		data.MagnetText = magnetEntry.Text
@@ -1321,17 +1323,14 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		savePathEntry.cancelLookup()
 		setStatus("Submitting torrent...")
 		submit.Disable()
+		request := data
 		go func() {
-			err := a.controller.AddTorrent(context.Background(), data)
+			outcome, err := a.controller.AddTorrent(context.Background(), request)
 			fyne.Do(func() {
-				syncSubmit()
-				if err != nil {
-					setStatus("Add torrent failed: " + err.Error())
-					return
+				a.finishAdd(dlg, request, outcome, err)
+				if outcome.Added > 0 {
+					a.refreshNow()
 				}
-				setStatus("Torrent submitted.")
-				win.Close()
-				a.refreshNow()
 			})
 		}()
 	})
@@ -1382,12 +1381,32 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	}
 
 	defaultSavePathCtx, cancelDefaultSavePath := context.WithCancel(context.Background())
-	var addWindowClosed atomic.Bool
 
+	dlg = &addTorrentDialog{
+		win:              win,
+		sourceSelect:     sourceSelect,
+		magnetEntry:      magnetEntry,
+		fileEntry:        fileEntry,
+		savePathEntry:    savePathEntry,
+		categoryEntry:    categoryEntry,
+		tagsEntry:        tagsEntry,
+		managementSelect: managementSelect,
+		submit:           submit,
+		cancel:           cancel,
+		buttons:          buttons,
+		advanced:         advancedSection,
+		bodyScroll:       bodyScroll,
+		form:             formContent,
+		status:           status,
+		setStatus:        setStatus,
+		syncSubmit:       syncSubmit,
+		categoryPaths:    categoryPaths,
+		initialSavePath:  data.SavePath,
+	}
 	win.SetContent(content)
 	fitAddWindow(win)
 	win.SetOnClosed(func() {
-		addWindowClosed.Store(true)
+		dlg.closed.Store(true)
 		cancelDefaultSavePath()
 		savePathEntry.Close()
 		tagsEntry.Close()
@@ -1407,26 +1426,6 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	if opts.browse {
 		browseButton.OnTapped()
 	}
-	dlg := &addTorrentDialog{
-		win:              win,
-		sourceSelect:     sourceSelect,
-		magnetEntry:      magnetEntry,
-		fileEntry:        fileEntry,
-		savePathEntry:    savePathEntry,
-		categoryEntry:    categoryEntry,
-		tagsEntry:        tagsEntry,
-		managementSelect: managementSelect,
-		submit:           submit,
-		cancel:           cancel,
-		buttons:          buttons,
-		advanced:         advancedSection,
-		bodyScroll:       bodyScroll,
-		form:             formContent,
-		status:           status,
-		setStatus:        setStatus,
-		categoryPaths:    categoryPaths,
-		initialSavePath:  data.SavePath,
-	}
 	categoryEntry.OnChanged = dlg.onCategoryChanged
 
 	if shouldFetchDefaultSavePath {
@@ -1440,7 +1439,7 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 			}
 
 			fyne.Do(func() {
-				if addWindowClosed.Load() || !shouldApplyLazySavePath(savePathEntry.Text, defaultSavePath) {
+				if dlg.closed.Load() || !shouldApplyLazySavePath(savePathEntry.Text, defaultSavePath) {
 					return
 				}
 				// The server default counts as dialog-filled, so a category

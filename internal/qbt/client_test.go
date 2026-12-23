@@ -1389,7 +1389,7 @@ func TestAddTorrentEncodesMagnetFields(t *testing.T) {
 		ContentLayout:      "Original",
 	}
 
-	if err := client.AddTorrent(context.Background(), req); err != nil {
+	if _, err := client.AddTorrent(context.Background(), req); err != nil {
 		t.Fatalf("add torrent: %v", err)
 	}
 
@@ -1468,7 +1468,7 @@ func TestAddTorrentUploadsFile(t *testing.T) {
 		t.Fatalf("write torrent: %v", err)
 	}
 
-	if err := client.AddTorrent(context.Background(), AddRequest{
+	if _, err := client.AddTorrent(context.Background(), AddRequest{
 		SourceType:      SourceTorrentFile,
 		TorrentFilePath: path,
 		StartTorrent:    true,
@@ -1665,10 +1665,12 @@ func TestPlainEndpointsReauthenticateAfterSessionExpiry(t *testing.T) {
 			name: "torrents/add",
 			path: "/api/v2/torrents/add",
 			action: func(ctx context.Context, client *Client) error {
-				return client.AddTorrent(ctx, AddRequest{
+				_, err := client.AddTorrent(ctx, AddRequest{
 					SourceType:  SourceMagnet,
 					MagnetLinks: []string{"magnet:?xt=urn:btih:abc"},
 				})
+
+				return err
 			},
 		},
 	}

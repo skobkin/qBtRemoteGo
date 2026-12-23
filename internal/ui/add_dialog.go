@@ -2,6 +2,7 @@ package ui
 
 import (
 	"strings"
+	"sync/atomic"
 
 	"fyne.io/fyne/v2"
 	"fyne.io/fyne/v2/container"
@@ -35,6 +36,10 @@ type addTorrentDialog struct {
 	form             *fyne.Container
 	status           *widget.Label
 	setStatus        func(message string)
+	// syncSubmit enables the Add button if there is something to add.
+	syncSubmit func()
+	// closed is set once the window is gone; requests may still be running.
+	closed atomic.Bool
 
 	// categoryPaths maps category names to their server save paths.
 	categoryPaths map[string]string

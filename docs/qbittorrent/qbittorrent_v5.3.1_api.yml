@@ -364,7 +364,11 @@ paths:
     post:
       tags: [torrents]
       summary: Add torrents from URLs/magnets and/or .torrent files
-      description: POST only, `multipart/form-data`.
+      description: |
+        POST only, `multipart/form-data`. A torrent the server already has counts
+        as a failure, even when its trackers are merged into the existing one;
+        the response doesn't say why a link failed. Up to 5.1 the response is
+        plain text: `Ok.` if anything was added, `Fails.` if nothing was.
       requestBody:
         required: true
         content:
@@ -412,7 +416,7 @@ paths:
                   added_torrent_ids: {type: array, items: {type: string}}
         "202": {description: Some torrents are still pending (metadata download); same body.}
         "400": {description: Invalid parameter.}
-        "409": {description: Nothing could be added.}
+        "409": {description: "Nothing could be added, for example only duplicates."}
         "415": {description: Not a valid torrent file.}
 
   /torrents/delete:

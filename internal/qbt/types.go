@@ -4,6 +4,8 @@ import "time"
 
 type Torrent struct {
 	Hash       string    `json:"hash"`
+	InfoHashV1 string    `json:"infohash_v1"`
+	InfoHashV2 string    `json:"infohash_v2"`
 	Name       string    `json:"name"`
 	MagnetURI  string    `json:"magnet_uri"`
 	Size       int64     `json:"size"`
@@ -166,6 +168,18 @@ type AddRequest struct {
 	FirstLastPieceFirst bool
 	DownloadLimitKiB    *int
 	UploadLimitKiB      *int
+}
+
+// AddResult is what qBittorrent said about an add request it accepted or
+// turned down as a whole.
+type AddResult struct {
+	// NothingAdded reports that every link or file was turned down, which is
+	// how a torrent the server already has comes back.
+	NothingAdded bool
+	// Detailed reports that the server listed the outcome (qBittorrent 5.2+).
+	Detailed bool
+	AddedIDs []string
+	Failures int
 }
 
 type SourceType string

@@ -462,34 +462,64 @@ func (c *Client) DefaultSavePath(ctx context.Context) (string, error) {
 	return strings.TrimSpace(string(body)), nil
 }
 
-func (c *Client) AddTorrent(ctx context.Context, req AddRequest) error {
+// AddTorrent sends links or a .torrent file to the server. Torrents the server
+// declines, such as ones it already has, are reported in the result, not as an
+// error.
+func (c *Client) AddTorrent(ctx context.Context, req AddRequest) (AddResult, error) {
 	if err := c.ensureAuthenticated(ctx); err != nil {
-		return err
+		return AddResult{}, err
 	}
 
 	body, contentType, err := c.buildAddTorrentBody(req)
 	if err != nil {
-		return err
+		return AddResult{}, err
 	}
 
 	httpReq, err := c.newRequest(ctx, http.MethodPost, "torrents/add", body)
 	if err != nil {
-		return err
+		return AddResult{}, err
 	}
 	httpReq.Header.Set("Content-Type", contentType)
 
 	resp, err := c.execute(httpReq)
 	if err != nil {
-		return fmt.Errorf("request torrents/add: %w", err)
+		return AddResult{}, fmt.Errorf("request torrents/add: %w", err)
 	}
 	defer closeAndLog(c.logger, resp.Body, "close torrents/add response body")
 
-	if resp.StatusCode != http.StatusOK && resp.StatusCode != http.StatusAccepted {
+	switch resp.StatusCode {
+	case http.StatusOK, http.StatusAccepted:
+		return c.readAddResult(resp.Body), nil
+	case http.StatusConflict:
+		return AddResult{NothingAdded: true}, nil
+	default:
 		c.invalidateSessionOnAuthFailure(resp.StatusCode)
-		return fmt.Errorf("torrents/add returned %s: %s", resp.Status, c.errorText(resp.Body, 4096))
+		return AddResult{}, fmt.Errorf("torrents/add returned %s: %s", resp.Status, c.errorText(resp.Body, 4096))
+	}
+}
+
+// readAddResult reads the body of a successful torrents/add response:
+// qBittorrent 5.2+ sends counts as JSON, older versions "Ok." or "Fails.".
+// The request has succeeded by now, so an unreadable body is only logged.
+func (c *Client) readAddResult(body io.Reader) AddResult {
+	data, err := io.ReadAll(io.LimitReader(body, 1<<20))
+	if err != nil {
+		c.logger.Warn("read torrents/add response", "error", err)
+		return AddResult{}
+	}
+	if strings.TrimSpace(string(data)) == "Fails." {
+		return AddResult{NothingAdded: true}
 	}
 
-	return nil
+	var counts struct {
+		Failures *int     `json:"failure_count"`
+		AddedIDs []string `json:"added_torrent_ids"`
+	}
+	if err := json.Unmarshal(data, &counts); err != nil || counts.Failures == nil {
+		return AddResult{}
+	}
+
+	return AddResult{Detailed: true, AddedIDs: counts.AddedIDs, Failures: *counts.Failures}
 }
 
 func (c *Client) buildAddTorrentBody(req AddRequest) (_ *bytes.Buffer, contentType string, err error) {

@@ -469,25 +469,6 @@ func (c *Controller) FetchTorrentPeers(ctx context.Context, hash string, rid int
 	return client.TorrentPeers(ctx, hash, rid)
 }
 
-func (c *Controller) AddTorrent(ctx context.Context, data AddDialogData) error {
-	req, err := ValidateAddDialogData(data)
-	if err != nil {
-		return err
-	}
-
-	client, err := c.client()
-	if err != nil {
-		return err
-	}
-	if err := client.AddTorrent(ctx, req); err != nil {
-		return err
-	}
-
-	c.rememberSavePath(req.SavePath, "add")
-
-	return nil
-}
-
 // rememberSavePath runs inside bulk-action goroutines, so it must go through
 // the locked accessors instead of touching c.config directly. The unchanged
 // pre-check works on a cheap Config() snapshot; the real read-modify-write

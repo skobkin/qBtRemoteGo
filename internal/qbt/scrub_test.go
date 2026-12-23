@@ -61,7 +61,8 @@ func TestErrorsDoNotRepeatCredentials(t *testing.T) {
 			return err
 		},
 		"add": func() error {
-			return byKey.AddTorrent(ctx, AddRequest{SourceType: SourceMagnet, MagnetLinks: []string{"magnet:?xt=urn:btih:a"}})
+			_, err := byKey.AddTorrent(ctx, AddRequest{SourceType: SourceMagnet, MagnetLinks: []string{"magnet:?xt=urn:btih:a"}})
+			return err
 		},
 		"action": func() error { return byKey.ToggleSpeedLimitsMode(ctx) },
 	}
