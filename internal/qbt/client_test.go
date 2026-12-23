@@ -1384,6 +1384,7 @@ func TestAddTorrentEncodesMagnetFields(t *testing.T) {
 		SavePath:           "/data",
 		StartTorrent:       false,
 		SequentialDownload: true,
+		SkipHashCheck:      true,
 		DownloadLimitKiB:   &dl,
 		ContentLayout:      "Original",
 	}
@@ -1415,6 +1416,11 @@ func TestAddTorrentEncodesMagnetFields(t *testing.T) {
 	}
 	if fields["dlLimit"] != "12288" {
 		t.Fatalf("unexpected dlLimit: %q", fields["dlLimit"])
+	}
+	// qBittorrent 5.3 renamed skip_checking to seedMode; older versions only
+	// read the old name.
+	if fields["skip_checking"] != "true" || fields["seedMode"] != "true" {
+		t.Fatalf("unexpected hash check fields: %#v", fields)
 	}
 }
 

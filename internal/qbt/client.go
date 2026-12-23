@@ -526,15 +526,17 @@ func (c *Client) buildAddTorrentBody(req AddRequest) (_ *bytes.Buffer, contentTy
 	}
 
 	fields := map[string]string{
-		"autoTMM":            strconv.FormatBool(strings.EqualFold(req.ManagementMode, "auto")),
-		"savepath":           req.SavePath,
-		"rename":             req.Rename,
-		"category":           req.Category,
-		"tags":               strings.Join(req.Tags, ","),
-		"stopped":            strconv.FormatBool(!req.StartTorrent),
-		"addToTopOfQueue":    strconv.FormatBool(req.TopOfQueue),
-		"stopCondition":      req.StopCondition,
-		"skip_checking":      strconv.FormatBool(req.SkipHashCheck),
+		"autoTMM":         strconv.FormatBool(strings.EqualFold(req.ManagementMode, "auto")),
+		"savepath":        req.SavePath,
+		"rename":          req.Rename,
+		"category":        req.Category,
+		"tags":            strings.Join(req.Tags, ","),
+		"stopped":         strconv.FormatBool(!req.StartTorrent),
+		"addToTopOfQueue": strconv.FormatBool(req.TopOfQueue),
+		"stopCondition":   req.StopCondition,
+		"skip_checking":   strconv.FormatBool(req.SkipHashCheck),
+		// qBittorrent 5.3 reads only the new name of skip_checking.
+		"seedMode":           strconv.FormatBool(req.SkipHashCheck),
 		"contentLayout":      req.ContentLayout,
 		"sequentialDownload": strconv.FormatBool(req.SequentialDownload),
 		"firstLastPiecePrio": strconv.FormatBool(req.FirstLastPieceFirst),
