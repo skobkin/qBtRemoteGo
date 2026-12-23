@@ -377,6 +377,38 @@ func TestQuitIsBlockedWhileInstalling(t *testing.T) {
 	}
 }
 
+func TestQuitAsksWhileSavingSettings(t *testing.T) {
+	recorder := &quitRecorder{App: test.NewTempApp(t)}
+	window := recorder.NewWindow("quit")
+	var closed bool
+	window.SetOnClosed(func() { closed = true })
+	app := &application{fyApp: recorder, window: window, savingSettings: true}
+
+	if err := app.requestRestart(); err == nil || app.restartRequested.Load() || recorder.quits != 0 {
+		t.Fatalf("restart: error = %v, quits = %d; want it refused", err, recorder.quits)
+	}
+
+	app.requestQuit()
+	question := window.Canvas().Overlays().Top()
+	if recorder.quits != 0 || question == nil {
+		t.Fatalf("quits = %d, asked = %v; want a question first", recorder.quits, question != nil)
+	}
+	test.Tap(buttonIn(t, question, "No"))
+	if recorder.quits != 0 {
+		t.Fatal("quit although the user declined")
+	}
+
+	app.closeMainWindow()
+	question = window.Canvas().Overlays().Top()
+	if closed || question == nil {
+		t.Fatalf("closed = %v, asked = %v; want a question first", closed, question != nil)
+	}
+	test.Tap(buttonIn(t, question, "Yes"))
+	if !closed {
+		t.Fatal("the user could not quit during the save")
+	}
+}
+
 func TestQuitProceedsWhenNotInstalling(t *testing.T) {
 	recorder := &quitRecorder{App: test.NewTempApp(t)}
 	window := recorder.NewWindow("quit")

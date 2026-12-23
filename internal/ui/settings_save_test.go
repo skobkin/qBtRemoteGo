@@ -140,6 +140,12 @@ func TestSettingsSaveDoesNotWaitForTheKeychainOnTheUIThread(t *testing.T) {
 	if !save.Disabled() {
 		t.Fatal("Save stayed enabled while saving")
 	}
+	if win.Canvas().Overlays().Top() == nil {
+		t.Fatal("the form can still be edited while saving")
+	}
+	if !app.savingSettings {
+		t.Fatal("quitting would not ask about the unfinished save")
+	}
 	win.userClose()
 	if app.settingsWindow == nil {
 		t.Fatal("the window closed while saving")
@@ -149,6 +155,9 @@ func TestSettingsSaveDoesNotWaitForTheKeychainOnTheUIThread(t *testing.T) {
 	app.background.Wait()
 	if app.settingsWindow != nil {
 		t.Fatal("the window stayed open after the save")
+	}
+	if app.savingSettings {
+		t.Fatal("the save still counts as running")
 	}
 	if got := app.controller.SessionCredentials().Password; got != "typed" {
 		t.Fatalf("saved password = %q, want the typed one", got)

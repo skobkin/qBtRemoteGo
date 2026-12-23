@@ -62,9 +62,11 @@ type application struct {
 	credentialWait string
 	// windowVisible is written by UI callbacks and read by the poll goroutine
 	// to pick the refresh interval.
-	windowVisible     atomic.Bool
-	trayAvailable     bool
-	settingsWindow    fyne.Window
+	windowVisible  atomic.Bool
+	trayAvailable  bool
+	settingsWindow fyne.Window
+	// savingSettings is set from pressing Save until all of it is stored.
+	savingSettings    bool
 	serverSettings    *serverSettingsWindow
 	searchWindow      *searchWindow
 	pendingInvocation appcore.InvocationBatch
@@ -712,18 +714,19 @@ func (a *application) openSettingsWindow() {
 	}
 
 	// The keychain can take as long as the user needs to unlock the wallet, so
-	// saving runs in the background while this shows.
+	// saving runs in the background while this shows. It covers the form: the
+	// window closes after the save, and edits made meanwhile would be lost.
 	activity := widget.NewActivity()
-	savingRow := container.NewHBox(activity, widget.NewLabel("Saving…"))
-	savingRow.Hide()
+	savingPopup := widget.NewModalPopUp(container.NewHBox(activity, widget.NewLabel("Saving…")), win.Canvas())
+	savingPopup.Hide()
 	showSaving := func(saving bool) {
 		if saving {
-			savingRow.Show()
+			savingPopup.Show()
 			activity.Start()
 			return
 		}
 		activity.Stop()
-		savingRow.Hide()
+		savingPopup.Hide()
 	}
 
 	var saveButton *widget.Button
@@ -804,10 +807,12 @@ func (a *application) openSettingsWindow() {
 		// The window stays open until the save is over: it has nowhere else to
 		// report errors, and the settings are saved in two steps.
 		saveButton.Disable()
+		a.savingSettings = true
 		win.SetCloseIntercept(func() {})
 		showSaving(true)
 		endSave := func() {
 			showSaving(false)
+			a.savingSettings = false
 			saveButton.Enable()
 			win.SetCloseIntercept(nil)
 		}
@@ -871,7 +876,7 @@ func (a *application) openSettingsWindow() {
 
 	content := container.NewBorder(
 		nil,
-		container.NewPadded(container.NewHBox(layout.NewSpacer(), savingRow, saveButton)),
+		container.NewPadded(container.NewHBox(layout.NewSpacer(), saveButton)),
 		nil,
 		nil,
 		tabs,

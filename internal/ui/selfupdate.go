@@ -238,6 +238,9 @@ func logUpdateOutcome(logger *slog.Logger, applied fyneupdate.Applied, err error
 // the single-instance lock is released; starting it here would only find this
 // instance still running. Runs on the UI thread.
 func (a *application) requestRestart() error {
+	if a.savingSettings {
+		return errors.New("the settings are still being saved")
+	}
 	a.restartRequested.Store(true)
 	a.fyApp.Quit()
 	return nil
@@ -259,19 +262,36 @@ func (a *application) refuseWhileInstalling() bool {
 	return true
 }
 
-// requestQuit quits unless an update is being installed.
-func (a *application) requestQuit() {
-	if !a.refuseWhileInstalling() {
-		a.fyApp.Quit()
+// quitWith ends the application through quit, unless an update is being
+// installed. While settings are being saved it asks first: the rest of them
+// would be lost, but the keychain may never answer either.
+func (a *application) quitWith(quit func()) {
+	if a.refuseWhileInstalling() {
+		return
 	}
+	if !a.savingSettings {
+		quit()
+		return
+	}
+	a.showMainWindow()
+	dialog.ShowConfirm("Settings are being saved",
+		"The settings are not completely saved yet. Quitting now can lose the changes.\n\nQuit anyway?",
+		func(ok bool) {
+			if ok && !a.refuseWhileInstalling() {
+				quit()
+			}
+		}, a.window)
+}
+
+// requestQuit quits the application; see quitWith for the exceptions.
+func (a *application) requestQuit() {
+	a.quitWith(a.fyApp.Quit)
 }
 
 // closeMainWindow closes the main window, which without a tray ends the
-// application, unless an update is being installed.
+// application; see quitWith for the exceptions.
 func (a *application) closeMainWindow() {
-	if !a.refuseWhileInstalling() {
-		a.window.Close()
-	}
+	a.quitWith(a.window.Close)
 }
 
 func (a *application) newTrayQuitItem() *fyne.MenuItem {
