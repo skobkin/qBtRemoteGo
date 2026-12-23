@@ -30,12 +30,15 @@ type addTorrentDialog struct {
 	managementSelect *widget.Select
 	submit           *widget.Button
 	cancel           *widget.Button
-	buttons          *fyne.Container
-	advanced         *disclosureSection
-	bodyScroll       *container.Scroll
-	form             *fyne.Container
-	status           *widget.Label
-	setStatus        func(message string)
+	// activity spins while a submission is under way.
+	activity   *widget.Activity
+	submitting bool
+	buttons    *fyne.Container
+	advanced   *disclosureSection
+	bodyScroll *container.Scroll
+	form       *fyne.Container
+	status     *widget.Label
+	setStatus  func(message string)
 	// syncSubmit enables the Add button if there is something to add.
 	syncSubmit func()
 	// closed is set once the window is gone; requests may still be running.
@@ -47,6 +50,19 @@ type addTorrentDialog struct {
 	// filled in itself; a category may replace them, but not a user edit.
 	initialSavePath string
 	autoSavePath    string
+}
+
+// setSubmitting shows or hides that a submission is under way.
+func (d *addTorrentDialog) setSubmitting(submitting bool) {
+	d.submitting = submitting
+	if submitting {
+		d.activity.Show()
+		d.activity.Start()
+	} else {
+		d.activity.Stop()
+		d.activity.Hide()
+	}
+	d.syncSubmit()
 }
 
 // onCategoryChanged fills the save path from the chosen category's path while

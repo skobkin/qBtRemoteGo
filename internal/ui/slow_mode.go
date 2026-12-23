@@ -18,7 +18,7 @@ func (a *application) toggleSlowMode() {
 				dialog.ShowError(err, a.window)
 				return
 			}
-			a.refreshNow()
+			a.requestRefresh()
 		})
 	}()
 }

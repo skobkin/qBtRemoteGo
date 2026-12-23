@@ -66,7 +66,7 @@ func (a *application) openServerSettingsWindow() {
 	}
 
 	w := newServerSettingsWindow(a.fyApp, a.controller, remoteHostLabel(a.controller.Config().Connection.URL))
-	w.afterApply = func() { go a.refreshNow() }
+	w.afterApply = a.requestRefresh
 	w.openConfig = a.openSettingsWindow
 	a.serverSettings = w
 	w.win.SetOnClosed(func() {

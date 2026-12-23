@@ -118,7 +118,7 @@ func (a *application) handleMainKey(event *fyne.KeyEvent) {
 			a.openTorrentDetails(hashes[0])
 		}
 	case keyActionRefresh:
-		a.refreshNow()
+		a.requestRefresh()
 	case keyActionNone:
 	}
 }

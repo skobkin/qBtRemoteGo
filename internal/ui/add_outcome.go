@@ -99,7 +99,7 @@ func (a *application) finishAdd(d *addTorrentDialog, request appcore.AddDialogDa
 		return
 	}
 
-	d.syncSubmit()
+	d.setSubmitting(false)
 	if err != nil {
 		d.setStatus("Add torrent failed: " + err.Error())
 		return

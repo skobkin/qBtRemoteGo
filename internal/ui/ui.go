@@ -143,6 +143,10 @@ type application struct {
 	// background counts the goroutines doing I/O for a UI action, so that tests
 	// can wait for them.
 	background sync.WaitGroup
+	// Refreshes overlap: refreshStarted numbers them, and refreshApplied, which
+	// belongs to the UI thread, is the newest one shown.
+	refreshStarted atomic.Uint64
+	refreshApplied uint64
 }
 
 type trayState struct {
@@ -1364,26 +1368,30 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		// A lookup still under way would replace the outcome of the submission.
 		savePathEntry.cancelLookup()
 		setStatus("Submitting torrent...")
-		submit.Disable()
+		dlg.setSubmitting(true)
 		request := data
-		go func() {
+		a.background.Go(func() {
 			outcome, err := a.controller.AddTorrent(context.Background(), request)
 			fyne.Do(func() {
 				a.finishAdd(dlg, request, outcome, err)
 				if outcome.Added > 0 {
-					a.refreshNow()
+					a.requestRefresh()
 				}
 			})
-		}()
+		})
 	})
 
 	submit.Importance = widget.HighImportance
 	cancel := widget.NewButton("Cancel", closeWindow)
-	buttons := container.NewHBox(cancel, submit)
+	activity := widget.NewActivity()
+	activity.Hide()
+	buttons := container.NewHBox(activity, cancel, submit)
 
-	// The Add button stays disabled until the active source has content.
+	// The Add button stays disabled until the active source has content, and
+	// while a submission is under way.
 	syncSubmit = func() {
-		if addSourceReady(sourceSelect.Selected != addSourceTorrentFile, magnetEntry.Text, fileEntry.Text) {
+		submitting := dlg != nil && dlg.submitting
+		if !submitting && addSourceReady(sourceSelect.Selected != addSourceTorrentFile, magnetEntry.Text, fileEntry.Text) {
 			submit.Enable()
 		} else {
 			submit.Disable()
@@ -1434,6 +1442,7 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		tagsEntry:        tagsEntry,
 		managementSelect: managementSelect,
 		submit:           submit,
+		activity:         activity,
 		cancel:           cancel,
 		buttons:          buttons,
 		advanced:         advancedSection,
@@ -1700,7 +1709,14 @@ func (a *application) pollLoop() {
 	}
 }
 
+// requestRefresh refreshes in the background: refreshNow waits for the server,
+// which must not happen on the UI thread.
+func (a *application) requestRefresh() {
+	a.background.Go(a.refreshNow)
+}
+
 func (a *application) refreshNow() {
+	number := a.refreshStarted.Add(1)
 	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
 	defer cancel()
 
@@ -1718,6 +1734,10 @@ func (a *application) refreshNow() {
 	}
 
 	fyne.Do(func() {
+		if number < a.refreshApplied {
+			return
+		}
+		a.refreshApplied = number
 		if err == nil {
 			a.allTorrents = torrents
 			a.noteCompletions(torrents)
@@ -1773,7 +1793,7 @@ func (a *application) runBulkActionForHashes(label string, hashes []string, fn f
 				dialog.ShowError(fmt.Errorf("%s: %w", label, err), a.window)
 				return
 			}
-			a.refreshNow()
+			a.requestRefresh()
 		})
 	}()
 }
@@ -1867,7 +1887,7 @@ func (a *application) openRenameTorrentDialog() {
 		},
 		done: func(_ string, err error) {
 			if err == nil {
-				a.refreshNow()
+				a.requestRefresh()
 			}
 		},
 	}).show()
@@ -2022,7 +2042,7 @@ func (a *application) confirmDeleteWith(removeFiles bool) {
 				if len(a.selection) == 0 {
 					a.selectionAnchor = ""
 				}
-				a.refreshNow()
+				a.requestRefresh()
 			})
 		}()
 	}, a.window)
