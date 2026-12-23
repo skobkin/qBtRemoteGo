@@ -100,6 +100,36 @@ func TestRefreshKeyDoesNotWaitForTheServerOnTheUIThread(t *testing.T) {
 	app.background.Wait()
 }
 
+// Holding F5 repeats the key; the repeats share one follow-up refresh.
+func TestRepeatedRefreshKeyDoesNotFloodTheServer(t *testing.T) {
+	hold := newServerHold()
+	asked := make(chan struct{})
+	var requests atomic.Int32
+	app := newServerTestApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		if r.URL.Path != "/api/v2/torrents/info" {
+			return false
+		}
+		if requests.Add(1) == 1 {
+			close(asked)
+			hold.wait()
+		}
+		_, _ = io.WriteString(w, `[]`)
+		return true
+	})
+
+	typeMainKey(app, fyne.KeyF5)
+	<-asked
+	for range 20 {
+		typeMainKey(app, fyne.KeyF5)
+	}
+	hold.release()
+	app.background.Wait()
+
+	if got := requests.Load(); got != 2 {
+		t.Fatalf("server was asked %d times, want the first refresh and one follow-up", got)
+	}
+}
+
 // A refresh that started earlier can finish later and must not bring back what
 // it saw.
 func TestOlderRefreshDoesNotReplaceNewerOne(t *testing.T) {
@@ -213,5 +243,62 @@ func TestAddDialogOpensBeforeCategoriesAndTagsLoad(t *testing.T) {
 	}
 	if !slices.Equal(d.tagsEntry.suggestions, []string{"debian"}) {
 		t.Fatalf("tag suggestions = %v, want the server's", d.tagsEntry.suggestions)
+	}
+}
+
+// Adding before the categories are known must still save to the category's path.
+func TestAddBeforeCategoriesLoadUsesTheCategoryPath(t *testing.T) {
+	savePath := make(chan string, 1)
+	var known atomic.Bool
+	app := newServerTestApp(t, func(w http.ResponseWriter, r *http.Request) bool {
+		switch r.URL.Path {
+		case "/api/v2/torrents/categories":
+			if !known.Load() {
+				return false
+			}
+			_, _ = io.WriteString(w, `{"movies":{"name":"movies","savePath":"/data/movies"}}`)
+		case "/api/v2/torrents/add":
+			savePath <- r.FormValue("savepath")
+			_, _ = io.WriteString(w, "Fails.")
+		default:
+			return false
+		}
+		return true
+	})
+	d := app.openAddWindowWith(&appcore.AddDialogPrefill{
+		SourceType:  qbt.SourceMagnet,
+		MagnetLinks: []string{linkA},
+	}, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	app.background.Wait()
+	known.Store(true)
+
+	d.categoryEntry.SetText("movies")
+	test.Tap(d.submit)
+	app.background.Wait()
+
+	if got := <-savePath; got != "/data/movies" {
+		t.Fatalf("submitted save path = %q, want the category's", got)
+	}
+}
+
+func TestCategoriesLoadedDuringSubmissionKeepItsStatus(t *testing.T) {
+	app := newServerTestApp(t, func(http.ResponseWriter, *http.Request) bool { return false })
+	d := app.openAddWindowWith(nil, addWindowOptions{})
+	t.Cleanup(d.win.Close)
+	app.background.Wait()
+	d.categoryEntry.SetText("movies")
+	d.setStatus("Submitting torrent...")
+	d.setSubmitting(true)
+
+	d.setCategories([]qbt.Category{{Name: "movies", SavePath: "/data/movies"}})
+
+	if d.savePathEntry.Text != "/data/movies" || d.status.Text != "Submitting torrent..." {
+		t.Fatalf("save path = %q, status = %q", d.savePathEntry.Text, d.status.Text)
+	}
+	d.savePathEntry.mu.Lock()
+	defer d.savePathEntry.mu.Unlock()
+	if d.savePathEntry.debounce != nil {
+		t.Fatal("a path lookup was left to replace the outcome of the submission")
 	}
 }

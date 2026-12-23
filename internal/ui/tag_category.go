@@ -14,12 +14,16 @@ func newTagAutocompleteEntry(known []string) *pathAutocompleteEntry {
 	return entry
 }
 
-// setKnownTags replaces the tags a tags entry suggests.
+// setKnownTags replaces the tags a tags entry suggests. The popup opens only for
+// a tag being typed: over an empty one, Tab would accept a tag nobody asked for.
 func setKnownTags(entry *pathAutocompleteEntry, known []string) {
 	entry.localSuggest = func(text string) []string {
 		return tagSuggestions(text, known)
 	}
 	entry.setSuggestions(entry.localSuggestions(entry.Text))
+	if _, typed := splitLastTag(entry.Text); strings.TrimSpace(typed) == "" {
+		entry.hidePopup()
+	}
 }
 
 // splitLastTag splits comma-separated tags into everything up to the last

@@ -149,6 +149,10 @@ type application struct {
 	// belongs to the UI thread, is the newest one shown.
 	refreshStarted atomic.Uint64
 	refreshApplied uint64
+	// Requested refreshes run one at a time; refreshQueued is set while one of
+	// them is waiting for its turn.
+	refreshTurn   sync.Mutex
+	refreshQueued atomic.Bool
 }
 
 type trayState struct {
@@ -1365,7 +1369,12 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 		setStatus("Submitting torrent...")
 		dlg.setSubmitting(true)
 		request := data
+		needsCategoryPath := dlg.needsCategoryPath()
+		logger := a.logger
 		a.background.Go(func() {
+			if needsCategoryPath {
+				request.SavePath = a.categorySavePath(logger, request.Category, request.SavePath)
+			}
 			outcome, err := a.controller.AddTorrent(context.Background(), request)
 			fyne.Do(func() {
 				a.finishAdd(dlg, request, outcome, err)
@@ -1516,6 +1525,22 @@ func (a *application) openAddWindowWith(prefill *appcore.AddDialogPrefill, opts 
 	}
 
 	return dlg
+}
+
+// categorySavePath asks the server for the save path of a category, and returns
+// fallback if it has none. It waits for the server.
+func (a *application) categorySavePath(logger *slog.Logger, name string, fallback string) string {
+	categories, _, err := a.controller.FetchCategoriesAndTags(context.Background())
+	if err != nil {
+		logger.Info("load category save path", "category", name, "error", err)
+	}
+	for _, category := range categories {
+		if path := strings.TrimSpace(category.SavePath); path != "" && category.Name == strings.TrimSpace(name) {
+			return path
+		}
+	}
+
+	return fallback
 }
 
 func initialAddDialogSavePath(cfg config.UIConfig) (string, bool) {
@@ -1724,9 +1749,20 @@ func (a *application) pollLoop() {
 }
 
 // requestRefresh refreshes in the background: refreshNow waits for the server,
-// which must not happen on the UI thread.
+// which must not happen on the UI thread. Requests made while one is waiting for
+// its turn share it, so holding F5 down doesn't flood the server.
 func (a *application) requestRefresh() {
-	a.background.Go(a.refreshNow)
+	if a.refreshQueued.Swap(true) {
+		return
+	}
+	a.background.Go(func() {
+		a.refreshTurn.Lock()
+		defer a.refreshTurn.Unlock()
+		// From here on the refresh may miss a change, so a new request needs
+		// its own.
+		a.refreshQueued.Store(false)
+		a.refreshNow()
+	})
 }
 
 func (a *application) refreshNow() {

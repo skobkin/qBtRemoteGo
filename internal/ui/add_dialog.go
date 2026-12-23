@@ -46,7 +46,8 @@ type addTorrentDialog struct {
 	// closed is set once the window is gone; requests may still be running.
 	closed atomic.Bool
 
-	// categoryPaths maps category names to their server save paths.
+	// categoryPaths maps category names to their server save paths. It is nil
+	// until they are loaded.
 	categoryPaths map[string]string
 	// initialSavePath and autoSavePath are the save path values the dialog
 	// filled in itself; a category may replace them, but not a user edit.
@@ -88,7 +89,22 @@ func (d *addTorrentDialog) onCategoryChanged(name string) {
 		return
 	}
 	d.autoSavePath = path
+	status := d.status.Text
 	d.savePathEntry.SetText(path)
+	if d.submitting {
+		// The status belongs to the submission, not to the new path.
+		d.savePathEntry.cancelLookup()
+		d.setStatus(status)
+	}
+}
+
+// needsCategoryPath reports that a category was typed before the categories
+// were loaded, so its path is still missing from the form.
+func (d *addTorrentDialog) needsCategoryPath() bool {
+	return d.categoryPaths == nil &&
+		strings.TrimSpace(d.categoryEntry.Text) != "" &&
+		d.managementSelect.Selected != "Auto" &&
+		shouldAutofillSavePath(d.savePathEntry.Text, d.initialSavePath, d.autoSavePath)
 }
 
 // addSourceReady reports whether the active source has something to add.

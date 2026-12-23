@@ -59,6 +59,34 @@ func TestTagAutocompleteEntryCompletesLastToken(t *testing.T) {
 	}
 }
 
+func TestTagsLoadedWhileFocusedOpenThePopupOnlyForATypedTag(t *testing.T) {
+	tests := []struct {
+		text string
+		want bool
+	}{
+		{"", false},
+		{"linux, ", false},
+		{"de", true},
+	}
+	for _, tt := range tests {
+		test.NewTempApp(t)
+		entry := newTagAutocompleteEntry(nil)
+		win := test.NewTempWindow(t, entry)
+		win.Canvas().Focus(entry)
+		entry.SetText(tt.text)
+
+		setKnownTags(entry, []string{"debian", "linux"})
+
+		if got := entry.popupVisible(); got != tt.want {
+			t.Errorf("text %q: popup visible = %v, want %v", tt.text, got, tt.want)
+		}
+		if len(entry.suggestions) == 0 {
+			t.Errorf("text %q: no suggestions to open with the Down key", tt.text)
+		}
+		entry.Close()
+	}
+}
+
 func TestShouldAutofillSavePath(t *testing.T) {
 	tests := []struct {
 		name      string
